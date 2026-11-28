@@ -758,7 +758,7 @@ pub(crate) fn preserved_private_protocol_cases(protocol: &str) -> Vec<(String, s
         out.push((literal.clone(), value.clone()));
         out.push((
             format!("{{\"nested\":{literal}}}"),
-            json!({"nested": value.clone()}),
+            json!({"nested": value}),
         ));
         out.push((
             format!("{{\"nested\":[{{\"deep\":{literal}}}]}}"),
