@@ -1178,6 +1178,15 @@ fn already_applied(
     })
 }
 
+/// Whether `name` is an IANA time zone name in the database embedded in the
+/// binary, spelled exactly as the database spells it. jiff's lookup ignores
+/// case, so the name it reports back is compared too.
+fn is_iana_time_zone(name: &str) -> bool {
+    jiff::tz::db()
+        .get(name)
+        .is_ok_and(|tz| tz.iana_name() == Some(name))
+}
+
 /// Validates the numeric arguments a verb carries against the workbook's
 /// actual state, so a dry run can never promise a change the real run then
 /// rejects. Runs after [`resolve_sheet`] (which is why it can read the
@@ -1390,7 +1399,7 @@ fn validate_verb_args(
             // `Etc/GMT`, discarding its previous zone (issue #1938). An
             // unknown `--locale`, by contrast, is a 400 from the API.
             if let Some(tz) = time_zone {
-                if tz.parse::<chrono_tz::Tz>().is_err() {
+                if !is_iana_time_zone(tz) {
                     return invalid(format!(
                         "--time-zone '{tz}' is not a recognised IANA time zone name \
                          (for example 'America/New_York' or 'Europe/London'); the \
@@ -7944,6 +7953,22 @@ mod tests {
             assert_eq!(
                 validate_verb_args(&workbook, &update_time_zone(tz), None),
                 Ok(()),
+                "{tz}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_verb_args_refuses_a_time_zone_in_the_wrong_case() {
+        // The embedded database looks names up case-insensitively, but the
+        // Sheets API is only known to honour the exact IANA spelling, as
+        // `chrono-tz` required before #318.
+        let workbook = Spreadsheet::default();
+        for tz in ["europe/london", "AMERICA/NEW_YORK", "utc"] {
+            // The lookup alone would accept it; the exact-spelling check refuses it.
+            assert!(jiff::tz::db().get(tz).is_ok(), "{tz}");
+            assert!(
+                validate_verb_args(&workbook, &update_time_zone(tz), None).is_err(),
                 "{tz}"
             );
         }
