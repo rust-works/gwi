@@ -7,12 +7,17 @@ now is to comment on the design in
 ## Workflow
 
 1. Fork and branch from `main`.
-2. Keep changes focused. Run `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`
-   and `cargo test`. Also run both doc builds that CI's `Docs` job runs, because a public doc
-   comment that links to a private item passes those three and fails there. Run both: the
-   public-only build is the one that catches it.
+2. Keep changes focused. Run these, which match CI. Clippy and the tests run with and without
+   `--features mcp`, because code behind the feature (the `gwi-mcp` server) is otherwise not
+   checked until CI. Run both doc builds: a public doc comment that links to a private item
+   passes everything else, and only the public-only build catches it.
 
    ```bash
+   cargo fmt --all
+   cargo clippy --all-targets -- -D warnings
+   cargo clippy --all-targets --features mcp -- -D warnings
+   cargo test
+   cargo test --features mcp
    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --features mcp
    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features mcp
    ```
