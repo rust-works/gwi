@@ -271,6 +271,33 @@ impl Manifest {
 mod tests {
     use super::*;
 
+    /// Every timestamp form `chrono` wrote loads, and a rewrite emits exactly
+    /// what `chrono` wrote (#322).
+    #[test]
+    fn manifest_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let row = |i: usize, ts: &str| {
+            format!(
+                "{{\"id\":\"m{i:02}\",\"attachment_count\":0,\"path\":\"m.eml\",\"size\":1,\"deleted_at\":\"{ts}\"}}\n"
+            )
+        };
+        let fixtures = crate::test_support::CHRONO_TIMESTAMP_FIXTURES;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manifest.jsonl");
+        let old: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (old, _))| row(i, old))
+            .collect();
+        std::fs::write(&path, old).unwrap();
+        Manifest::load(&path).unwrap().save(&path).unwrap();
+        let expected: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, new))| row(i, new))
+            .collect();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
     fn sample_record(id: &str) -> ManifestRecord {
         ManifestRecord {
             id: id.to_string(),

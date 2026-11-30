@@ -224,6 +224,39 @@ pub(crate) fn save(state: &ArchiveState, path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Every timestamp form `chrono` wrote loads, and a rewrite emits exactly
+    /// what `chrono` wrote (#322), in `last_sync` and in both pending-fetch
+    /// timestamps (whose `null` form also still loads).
+    #[test]
+    fn state_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let state = |ts: &str| {
+            format!(
+                "{{\n  \"history_id\": \"1000\",\n  \"email_address\": \"user@example.com\",\n  \
+                 \"last_sync\": \"{ts}\",\n  \"pending_fetch\": [\n    {{\n      \"id\": \"m1\",\n      \
+                 \"failures\": 2,\n      \"first_failed_at\": \"{ts}\",\n      \
+                 \"next_retry_at\": \"{ts}\"\n    }}\n  ]\n}}"
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        for (old, new) in crate::test_support::CHRONO_TIMESTAMP_FIXTURES {
+            std::fs::write(&path, state(old)).unwrap();
+            let LoadOutcome::Present(loaded) = load(&path) else {
+                panic!("{old} did not load");
+            };
+            save(&loaded, &path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), state(new), "{old}");
+        }
+
+        let nulls = r#"{"history_id":"1","email_address":"u@example.com","last_sync":"2026-01-01T00:00:00Z","pending_fetch":[{"id":"m1","failures":1,"first_failed_at":null,"next_retry_at":null}]}"#;
+        std::fs::write(&path, nulls).unwrap();
+        let LoadOutcome::Present(loaded) = load(&path) else {
+            panic!("null timestamps did not load");
+        };
+        assert_eq!(loaded.pending_fetch[0].first_failed_at, None);
+        assert_eq!(loaded.pending_fetch[0].next_retry_at, None);
+    }
+
     fn sample_state() -> ArchiveState {
         ArchiveState {
             history_id: "1000".to_string(),

@@ -767,3 +767,43 @@ pub(crate) fn preserved_private_protocol_cases(protocol: &str) -> Vec<(String, s
     }
     out
 }
+
+/// Timestamps in the forms a persisted `DateTime<Utc>` was written in before
+/// the move from `chrono` to `jiff` (#322), each with the exact string gwi must
+/// write back for it.
+///
+/// `chrono`'s serde wrote `to_rfc3339_opts(SecondsFormat::AutoSi, true)`: a
+/// `Z` suffix, and fractional seconds only when non-zero, in groups of 3, 6 or
+/// 9 digits. Files written by released versions, or edited by hand, may also
+/// carry a `+00:00` (or other) offset or another number of digits. Every
+/// persisted type's fixture test reads each input and checks the output, so
+/// old files keep loading and rewrites stay byte-identical.
+pub(crate) const CHRONO_TIMESTAMP_FIXTURES: &[(&str, &str)] = &[
+    ("2026-09-11T10:20:30Z", "2026-09-11T10:20:30Z"),
+    ("2026-09-11T10:20:30+00:00", "2026-09-11T10:20:30Z"),
+    ("2026-09-11T12:20:30+02:00", "2026-09-11T10:20:30Z"),
+    ("2026-09-11T10:20:30.000Z", "2026-09-11T10:20:30Z"),
+    ("2026-09-11T10:20:30.120Z", "2026-09-11T10:20:30.120Z"),
+    ("2026-09-11T10:20:30.12Z", "2026-09-11T10:20:30.120Z"),
+    ("2026-09-11T10:20:30.123+00:00", "2026-09-11T10:20:30.123Z"),
+    ("2026-09-11T10:20:30.123456Z", "2026-09-11T10:20:30.123456Z"),
+    ("2026-09-11T10:20:30.1234Z", "2026-09-11T10:20:30.123400Z"),
+    (
+        "2026-09-11T10:20:30.123456789Z",
+        "2026-09-11T10:20:30.123456789Z",
+    ),
+    (
+        "2026-09-11T10:20:30.123456789+00:00",
+        "2026-09-11T10:20:30.123456789Z",
+    ),
+    (
+        "2026-09-11T10:20:30.1234567Z",
+        "2026-09-11T10:20:30.123456700Z",
+    ),
+    ("2026-09-11T10:20:30.000001Z", "2026-09-11T10:20:30.000001Z"),
+    (
+        "2026-09-11T10:20:30.000000001Z",
+        "2026-09-11T10:20:30.000000001Z",
+    ),
+    ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z"),
+];

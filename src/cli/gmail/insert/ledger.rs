@@ -219,6 +219,34 @@ impl LedgerLock {
 mod tests {
     use super::*;
 
+    /// Every timestamp form `chrono` wrote loads, and a rewrite emits exactly
+    /// what `chrono` wrote (#322).
+    #[test]
+    fn ledger_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let row = |i: usize, ts: &str| {
+            format!(
+                "{{\"destination\":\"a@example.com\",\"key\":\"k{i:02}\",\"source_id\":\"s1\",\
+                 \"inserted_at\":\"{ts}\",\"origin\":\"inserted\"}}\n"
+            )
+        };
+        let fixtures = crate::test_support::CHRONO_TIMESTAMP_FIXTURES;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("insert-ledger.jsonl");
+        let old: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (old, _))| row(i, old))
+            .collect();
+        std::fs::write(&path, old).unwrap();
+        InsertLedger::load(&path).unwrap().save(&path).unwrap();
+        let expected: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, new))| row(i, new))
+            .collect();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
     fn sample_record(destination: &str, key: &str) -> InsertLedgerRecord {
         InsertLedgerRecord {
             destination: destination.to_string(),

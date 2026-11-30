@@ -933,6 +933,36 @@ mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
 
+    /// Every timestamp form `chrono` wrote (or a user might have edited in) loads,
+    /// and a rewrite emits exactly what `chrono` wrote (#322).
+    #[test]
+    fn ledger_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let row = |i: usize, ts: &str| {
+            format!(
+                "{{\"token\":\"t{i:02}\",\"file_id\":\"f1\",\"version\":\"1\",\
+                 \"backup\":{{\"kind\":\"bytes\",\"path\":\"/tmp/b\",\"sha256\":\"abc\",\"size\":1}},\
+                 \"acquired_at\":\"{ts}\",\"expires_at\":\"{ts}\",\"released_at\":\"{ts}\",\
+                 \"restored_at\":\"{ts}\"}}\n"
+            )
+        };
+        let fixtures = crate::test_support::CHRONO_TIMESTAMP_FIXTURES;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease-ledger.jsonl");
+        let old: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (old, _))| row(i, old))
+            .collect();
+        std::fs::write(&path, old).unwrap();
+        LeaseLedger::load(&path).unwrap().save(&path).unwrap();
+        let expected: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, new))| row(i, new))
+            .collect();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
     fn sample_record(token: &str) -> LeaseRecord {
         LeaseRecord {
             token: token.to_string(),
