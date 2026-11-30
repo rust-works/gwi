@@ -7,6 +7,8 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use jiff::{SignedDuration, Timestamp};
+
 use crate::drive::account::DRIVE_ACCOUNT_ENV;
 use crate::drive::auth::{
     DRIVE_API_URL, DRIVE_CLIENT_ID, DRIVE_CLIENT_SECRET, DRIVE_REFRESH_TOKEN, DRIVE_SCOPE,
@@ -171,7 +173,7 @@ pub(crate) fn seed_lease_with_backup(
         "test-lease-token",
         file_id,
         version,
-        chrono::Duration::minutes(30),
+        SignedDuration::from_mins(30),
         backup,
     )
 }
@@ -185,8 +187,8 @@ pub(crate) fn seed_lease_at(
     token: &str,
     file_id: &str,
     version: &str,
-    acquired_at: chrono::DateTime<chrono::Utc>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    acquired_at: Timestamp,
+    expires_at: Timestamp,
     backup: LeaseBackup,
 ) -> String {
     let mut ledger = LeaseLedger::default();
@@ -214,10 +216,10 @@ pub(crate) fn seed_lease_full(
     token: &str,
     file_id: &str,
     version: &str,
-    expiry: chrono::Duration,
+    expiry: SignedDuration,
     backup: LeaseBackup,
 ) -> String {
-    let now = chrono::Utc::now();
+    let now = Timestamp::now();
     seed_lease_at(
         ledger_path,
         token,

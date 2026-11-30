@@ -14,7 +14,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// One archived message's Gmail-side metadata.
@@ -63,8 +63,12 @@ pub(crate) struct ManifestRecord {
     /// Soft-delete marker — set when the message no longer appears in a
     /// full listing. The `.eml` is never removed; a later listing showing
     /// the id again clears this via [`Manifest::undelete`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) deleted_at: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::utils::timestamp::rfc3339::option"
+    )]
+    pub(crate) deleted_at: Option<Timestamp>,
     /// The `--exclude-label` value(s) currently known to explain why this
     /// record is soft-deleted (#1780) — always empty when `deleted_at` is
     /// unset. Set only by [`Manifest::mark_excluded`]/
@@ -88,9 +92,9 @@ impl ManifestRecord {
     /// manifest record's `internal_date` is that same Gmail
     /// epoch-millisecond string, just persisted to disk rather than held on
     /// a freshly-fetched `Message`.
-    pub(crate) fn internal_date_utc(&self) -> Option<DateTime<Utc>> {
+    pub(crate) fn internal_date_utc(&self) -> Option<Timestamp> {
         let ms: i64 = self.internal_date.as_deref()?.parse().ok()?;
-        DateTime::from_timestamp_millis(ms)
+        crate::utils::timestamp::from_millis(ms)
     }
 }
 
@@ -178,7 +182,7 @@ impl Manifest {
     /// means what that tracking assumed, so a stale reason must never
     /// survive to justify a later automatic undelete. Use
     /// [`Self::mark_excluded`] instead when the reason *is* a label match.
-    pub(crate) fn mark_deleted(&mut self, id: &str, at: DateTime<Utc>) {
+    pub(crate) fn mark_deleted(&mut self, id: &str, at: Timestamp) {
         if let Some(record) = self.0.get_mut(id) {
             record.deleted_at = Some(at);
             record.excluded_labels.clear();
@@ -191,12 +195,7 @@ impl Manifest {
     /// what lets an undelete on the reverse transition
     /// (`run_incremental`'s `reconcile_label_exclusion`) fire safely and
     /// automatically instead of guessing from possibly-stale cached state.
-    pub(crate) fn mark_excluded(
-        &mut self,
-        id: &str,
-        at: DateTime<Utc>,
-        excluded_labels: Vec<String>,
-    ) {
+    pub(crate) fn mark_excluded(&mut self, id: &str, at: Timestamp, excluded_labels: Vec<String>) {
         if let Some(record) = self.0.get_mut(id) {
             record.deleted_at = Some(at);
             record.excluded_labels = excluded_labels;
@@ -270,6 +269,33 @@ impl Manifest {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Every timestamp form `chrono` wrote loads, and a rewrite emits exactly
+    /// what `chrono` wrote (#322).
+    #[test]
+    fn manifest_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let row = |i: usize, ts: &str| {
+            format!(
+                "{{\"id\":\"m{i:02}\",\"attachment_count\":0,\"path\":\"m.eml\",\"size\":1,\"deleted_at\":\"{ts}\"}}\n"
+            )
+        };
+        let fixtures = crate::test_support::CHRONO_TIMESTAMP_FIXTURES;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manifest.jsonl");
+        let old: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (old, _))| row(i, old))
+            .collect();
+        std::fs::write(&path, old).unwrap();
+        Manifest::load(&path).unwrap().save(&path).unwrap();
+        let expected: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, new))| row(i, new))
+            .collect();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
 
     fn sample_record(id: &str) -> ManifestRecord {
         ManifestRecord {
@@ -407,7 +433,7 @@ mod tests {
     fn mark_deleted_sets_deleted_at_and_undelete_clears_it() {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
-        let now = Utc::now();
+        let now = Timestamp::now();
         manifest.mark_deleted("m1", now);
         assert_eq!(manifest.get("m1").unwrap().deleted_at, Some(now));
 
@@ -419,13 +445,13 @@ mod tests {
     fn mark_deleted_clears_any_previously_tracked_excluded_labels() {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
-        manifest.mark_excluded("m1", Utc::now(), vec!["SPAM".to_string()]);
+        manifest.mark_excluded("m1", Timestamp::now(), vec!["SPAM".to_string()]);
         assert_eq!(manifest.get("m1").unwrap().excluded_labels, vec!["SPAM"]);
 
         // A generic deletion (e.g. a real messagesDeleted event) must not
         // leave a stale exclusion reason behind for a later undelete to
         // trust (#1780).
-        manifest.mark_deleted("m1", Utc::now());
+        manifest.mark_deleted("m1", Timestamp::now());
         assert!(manifest.get("m1").unwrap().excluded_labels.is_empty());
     }
 
@@ -433,7 +459,7 @@ mod tests {
     fn mark_excluded_sets_deleted_at_and_the_exact_reason() {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
-        let now = Utc::now();
+        let now = Timestamp::now();
         manifest.mark_excluded("m1", now, vec!["SPAM".to_string(), "TRASH".to_string()]);
         let record = manifest.get("m1").unwrap();
         assert_eq!(record.deleted_at, Some(now));
@@ -444,7 +470,7 @@ mod tests {
     fn set_excluded_labels_updates_the_reason_without_touching_deleted_at() {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
-        let now = Utc::now();
+        let now = Timestamp::now();
         manifest.mark_excluded("m1", now, vec!["SPAM".to_string(), "TRASH".to_string()]);
 
         manifest.set_excluded_labels("m1", vec!["SPAM".to_string()]);
@@ -457,7 +483,7 @@ mod tests {
     fn undelete_clears_excluded_labels() {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
-        manifest.mark_excluded("m1", Utc::now(), vec!["SPAM".to_string()]);
+        manifest.mark_excluded("m1", Timestamp::now(), vec!["SPAM".to_string()]);
 
         manifest.undelete("m1");
         let record = manifest.get("m1").unwrap();
@@ -470,7 +496,7 @@ mod tests {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
         manifest.upsert(sample_record("m2"));
-        manifest.mark_deleted("m1", Utc::now());
+        manifest.mark_deleted("m1", Timestamp::now());
 
         let remaining: Vec<&str> = manifest.ids_not_deleted().collect();
         assert_eq!(remaining, vec!["m2"]);
@@ -481,7 +507,7 @@ mod tests {
         let mut manifest = Manifest::default();
         manifest.upsert(sample_record("m1"));
         manifest.upsert(sample_record("m2"));
-        manifest.mark_deleted("m1", Utc::now());
+        manifest.mark_deleted("m1", Timestamp::now());
 
         let remaining: Vec<&str> = manifest
             .records_not_deleted()
@@ -497,7 +523,7 @@ mod tests {
         let record = sample_record("m1");
         assert_eq!(
             record.internal_date_utc(),
-            DateTime::from_timestamp_millis(1_700_000_000_000)
+            crate::utils::timestamp::from_millis(1_700_000_000_000)
         );
     }
 

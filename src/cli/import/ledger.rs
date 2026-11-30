@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::Status;
 use crate::drive::lease::ledger::{
@@ -94,7 +94,7 @@ fn merge(
     target: &mut LeaseLedger,
     source: &LeaseLedger,
     force: bool,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
     for record in source.iter() {
@@ -269,7 +269,7 @@ fn run_ledger_import_waiting(
         )?)
     };
     let mut target_ledger = LeaseLedger::load(target)?;
-    let outcomes = merge(&mut target_ledger, &source_ledger, force, Utc::now());
+    let outcomes = merge(&mut target_ledger, &source_ledger, force, Timestamp::now());
 
     let count = |status: Status| outcomes.iter().filter(|o| o.status == status).count();
     for outcome in &outcomes {
@@ -341,7 +341,8 @@ fn run_ledger_import_waiting(
 mod tests {
     use super::*;
     use crate::drive::lease::ledger::LeaseRecord;
-    use chrono::Duration as ChronoDuration;
+    use crate::utils::timestamp::to_rfc3339;
+    use jiff::SignedDuration;
 
     /// A backup path that must never appear in a report.
     const BACKUP_PATH: &str = "/Users/someone/backups/secret-looking-name.bin";
@@ -353,8 +354,8 @@ mod tests {
             "version": "3",
             "modified_time": "2026-09-11T00:00:00Z",
             "backup": {"kind": "bytes", "path": BACKUP_PATH, "sha256": "abc123", "size": 42},
-            "acquired_at": Utc::now() - ChronoDuration::minutes(1),
-            "expires_at": Utc::now() + ChronoDuration::minutes(expires_in_minutes),
+            "acquired_at": to_rfc3339(Timestamp::now() - SignedDuration::from_mins(1)),
+            "expires_at": to_rfc3339(Timestamp::now() + SignedDuration::from_mins(expires_in_minutes)),
         });
         serde_json::from_value(json).unwrap()
     }
@@ -373,7 +374,7 @@ mod tests {
         let source = dir.path().join("omni-dev").join("lease-ledger.jsonl");
         let target = dir.path().join("gwi").join("lease-ledger.jsonl");
         let mut released = record("released", 10);
-        released.released_at = Some(Utc::now());
+        released.released_at = Some(Timestamp::now());
         ledger_of(vec![record("live", 10), record("expired", -10), released])
             .save(&source)
             .unwrap();
@@ -424,7 +425,7 @@ mod tests {
 
         assert!(report.contains("warning: 1 live lease(s)"), "{report}");
         let live = LeaseLedger::load(&target).unwrap();
-        assert!(live.get("live").unwrap().is_live(Utc::now()));
+        assert!(live.get("live").unwrap().is_live(Timestamp::now()));
     }
 
     #[test]
@@ -723,7 +724,7 @@ mod tests {
                 &mut ledger_of(vec![current.clone()]),
                 &ledger_of(vec![changed]),
                 false,
-                Utc::now(),
+                Timestamp::now(),
             );
             assert!(
                 outcomes[0]
@@ -899,7 +900,7 @@ mod tests {
     fn a_lease_gwi_released_is_never_revived_even_with_force() {
         let (_dir, source, target) = setup();
         let mut released = record("live", 10);
-        released.released_at = Some(Utc::now());
+        released.released_at = Some(Timestamp::now());
         ledger_of(vec![released.clone()]).save(&target).unwrap();
 
         for force in [false, true] {
@@ -919,7 +920,7 @@ mod tests {
     fn release_in_source(source: &Path, token: &str, superseded_by: Option<&str>) {
         let mut ledger = LeaseLedger::load(source).unwrap();
         let mut row = ledger.get(token).unwrap().clone();
-        row.released_at = Some(Utc::now());
+        row.released_at = Some(Timestamp::now());
         row.superseded_by = superseded_by.map(str::to_string);
         ledger.insert(row);
         ledger.save(source).unwrap();
@@ -936,7 +937,7 @@ mod tests {
         result.unwrap();
         let merged = LeaseLedger::load(&target).unwrap();
         let row = merged.get("live").unwrap();
-        assert!(!row.is_live(Utc::now()));
+        assert!(!row.is_live(Timestamp::now()));
         assert_eq!(
             row.released_at,
             LeaseLedger::load(&source)
@@ -1006,9 +1007,9 @@ mod tests {
                 file_id: "other-backup".into(),
                 extra: serde_json::Map::new(),
             };
-            row.acquired_at -= ChronoDuration::minutes(1);
-            row.expires_at += ChronoDuration::hours(1);
-            row.restored_at = Some(Utc::now());
+            row.acquired_at -= SignedDuration::from_mins(1);
+            row.expires_at += SignedDuration::from_hours(1);
+            row.restored_at = Some(Timestamp::now());
             row.restored_sheet_id = Some(42);
             row.extra
                 .insert("new_field".into(), serde_json::json!(true));
@@ -1045,7 +1046,7 @@ mod tests {
                 LeaseLedger::load(&target).unwrap().get("live"),
                 Some(&expected)
             );
-            assert!(!expected.is_live(Utc::now()));
+            assert!(!expected.is_live(Timestamp::now()));
             let after = std::fs::read(&target).unwrap();
             let (result, report) = import(&source, &target, false, force);
             result.unwrap();
@@ -1105,7 +1106,7 @@ mod tests {
         import(&source, &target, false, false).0.unwrap();
         let mut ledger = LeaseLedger::load(&target).unwrap();
         let mut row = ledger.get("live").unwrap().clone();
-        row.released_at = Some(Utc::now() - ChronoDuration::hours(1));
+        row.released_at = Some(Timestamp::now() - SignedDuration::from_hours(1));
         row.version = "local-version".into();
         ledger.insert(row.clone());
         ledger.save(&target).unwrap();
@@ -1184,7 +1185,7 @@ mod tests {
         import(&source, &target, false, false).0.unwrap();
         let mut ledger = LeaseLedger::load(&target).unwrap();
         let mut row = ledger.get("live").unwrap().clone();
-        row.released_at = Some(Utc::now());
+        row.released_at = Some(Timestamp::now());
         ledger.insert(row.clone());
         ledger.save(&target).unwrap();
 

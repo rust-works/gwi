@@ -105,7 +105,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use base64::Engine as _;
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
 
     use crate::cli::gmail::sync::manifest::ManifestRecord;
     use crate::cli::gmail::sync::shard::shard_path;
@@ -114,8 +114,8 @@ mod tests {
 
     const INTERNAL_DATE_MS: i64 = 1_700_000_000_000;
 
-    fn internal_date() -> DateTime<Utc> {
-        DateTime::from_timestamp_millis(INTERNAL_DATE_MS).unwrap()
+    fn internal_date() -> Timestamp {
+        crate::utils::timestamp::from_millis(INTERNAL_DATE_MS).unwrap()
     }
 
     /// A multipart message with one base64-encoded `application/pdf`
@@ -265,7 +265,7 @@ Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
         let archive_dir = dir.path().join("archive");
         let mut record =
             archive_message(&archive_dir, "m1", 1, &multipart_with_base64_attachment());
-        record.deleted_at = Some(Utc::now());
+        record.deleted_at = Some(Timestamp::now());
         save_manifest(&archive_dir, vec![record]);
 
         let report = run_extract_attachments(&ExtractAttachmentsOptions {

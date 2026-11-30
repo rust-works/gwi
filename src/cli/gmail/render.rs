@@ -312,6 +312,7 @@ fn render_report_text(rendered: &[RenderedFile], out: &mut dyn Write) -> Result<
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use jiff::Timestamp;
 
     fn write_eml(dir: &Path, name: &str, raw: &str) -> PathBuf {
         let path = dir.join(name);
@@ -560,7 +561,7 @@ mod tests {
             path: PathBuf::from(eml_relative),
             size: raw.len() as u64,
             history_id: None,
-            deleted_at: deleted.then(chrono::Utc::now),
+            deleted_at: deleted.then(Timestamp::now),
             excluded_labels: Vec::new(),
         });
         manifest.save(&manifest_file).unwrap();

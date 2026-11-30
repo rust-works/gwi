@@ -9,7 +9,7 @@
 use std::io::Write;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::gmail::format::{write_scalar_jsonl, JsonlSerialize};
@@ -75,9 +75,9 @@ impl Message {
     /// decimal-string epoch-millisecond value; malformed input degrades
     /// gracefully rather than erroring.
     #[must_use]
-    pub fn internal_date_utc(&self) -> Option<DateTime<Utc>> {
+    pub fn internal_date_utc(&self) -> Option<Timestamp> {
         let ms: i64 = self.internal_date.as_deref()?.parse().ok()?;
-        DateTime::from_timestamp_millis(ms)
+        crate::utils::timestamp::from_millis(ms)
     }
 }
 
@@ -485,7 +485,7 @@ mod tests {
             ..Default::default()
         };
         let dt = message.internal_date_utc().unwrap();
-        assert_eq!(dt.timestamp_millis(), 1_700_000_000_000);
+        assert_eq!(dt.as_millisecond(), 1_700_000_000_000);
     }
 
     #[test]

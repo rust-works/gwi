@@ -10,13 +10,7 @@ all-features = true
 db-urls = ["https://github.com/rustsec/advisory-db"]
 unmaintained = "workspace"
 yanked = "warn"
-ignore = [
-    # chrono is unmaintained (chronotope/chrono#1768), with no patched version.
-    # gwi's own code is the last dependent: chrono-tz was replaced by jiff and
-    # rmcp is built without its `chrono` feature (#318). Remove this entry when
-    # the move to jiff lands (#322). Review by 2027-03-01.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no patched version; gwi's own use moves to jiff in #322" },
-]
+ignore = []
 
 # ── Licenses ──────────────────────────────────────────────────────────
 [licenses]

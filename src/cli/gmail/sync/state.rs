@@ -10,17 +10,17 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Delay before retrying an id after its first failed fetch (#1790); doubles
 /// with each further consecutive failure up to [`BACKOFF_CAP`].
-const BACKOFF_BASE: Duration = Duration::minutes(5);
+const BACKOFF_BASE: SignedDuration = SignedDuration::from_mins(5);
 
 /// Longest an id is ever deferred. Also the bound on how far in the future a
 /// stored `next_retry_at` is trusted, so a clock that moved backwards cannot
 /// park an id indefinitely (see [`PendingFetch::is_due`]).
-const BACKOFF_CAP: Duration = Duration::hours(24);
+const BACKOFF_CAP: SignedDuration = SignedDuration::from_hours(24);
 
 /// Largest doubling exponent applied to [`BACKOFF_BASE`] — well past the point
 /// where the result already exceeds [`BACKOFF_CAP`], so the shift cannot
@@ -37,7 +37,8 @@ const LAST_ERROR_MAX_CHARS: usize = 200;
 pub(crate) struct ArchiveState {
     pub(crate) history_id: String,
     pub(crate) email_address: String,
-    pub(crate) last_sync: DateTime<Utc>,
+    #[serde(with = "crate::utils::timestamp::rfc3339")]
+    pub(crate) last_sync: Timestamp,
     /// The `--query` used for the most recent full sync/reconciliation, if
     /// any (`None` = whole mailbox). Informational only today — see
     /// `docs/gmail.md`'s Sync section for the known `--query` +
@@ -68,11 +69,17 @@ pub(crate) struct PendingFetch {
     pub(crate) id: String,
     /// Consecutive failed fetch attempts.
     pub(crate) failures: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) first_failed_at: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "crate::utils::timestamp::rfc3339::option"
+    )]
+    pub(crate) first_failed_at: Option<Timestamp>,
     /// Not retried before this instant; `None` means due now.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) next_retry_at: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "crate::utils::timestamp::rfc3339::option"
+    )]
+    pub(crate) next_retry_at: Option<Timestamp>,
     /// The most recent failure's reason, truncated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_error: Option<String>,
@@ -88,10 +95,10 @@ enum PendingFetchRepr {
         id: String,
         #[serde(default)]
         failures: u32,
-        #[serde(default)]
-        first_failed_at: Option<DateTime<Utc>>,
-        #[serde(default)]
-        next_retry_at: Option<DateTime<Utc>>,
+        #[serde(default, with = "crate::utils::timestamp::rfc3339::option")]
+        first_failed_at: Option<Timestamp>,
+        #[serde(default, with = "crate::utils::timestamp::rfc3339::option")]
+        next_retry_at: Option<Timestamp>,
         #[serde(default)]
         last_error: Option<String>,
     },
@@ -129,12 +136,7 @@ impl From<PendingFetchRepr> for PendingFetch {
 impl PendingFetch {
     /// The entry for `id` after a fetch attempt failed at `now` with
     /// `reason`, continuing `previous`'s failure streak if there was one.
-    pub(crate) fn failed(
-        previous: Option<&Self>,
-        id: &str,
-        reason: &str,
-        now: DateTime<Utc>,
-    ) -> Self {
+    pub(crate) fn failed(previous: Option<&Self>, id: &str, reason: &str, now: Timestamp) -> Self {
         let failures = previous.map_or(1, |p| p.failures.saturating_add(1));
         Self {
             id: id.to_string(),
@@ -148,15 +150,15 @@ impl PendingFetch {
     /// Whether a fetch of this id may be attempted at `now`. A `next_retry_at`
     /// more than [`BACKOFF_CAP`] ahead can only come from a clock that has
     /// since moved backwards, so it is treated as due rather than trusted.
-    pub(crate) fn is_due(&self, now: DateTime<Utc>) -> bool {
+    pub(crate) fn is_due(&self, now: Timestamp) -> bool {
         self.next_retry_at
-            .is_none_or(|at| at <= now || at - now > BACKOFF_CAP)
+            .is_none_or(|at| at <= now || at.duration_since(now) > BACKOFF_CAP)
     }
 }
 
 /// How long to defer an id after its `failures`-th consecutive failure:
 /// `5 min * 2^(failures - 1)`, capped at 24 h.
-pub(crate) fn backoff_delay(failures: u32) -> Duration {
+pub(crate) fn backoff_delay(failures: u32) -> SignedDuration {
     let doublings = failures.saturating_sub(1).min(BACKOFF_MAX_DOUBLINGS);
     (BACKOFF_BASE * 2_i32.pow(doublings)).min(BACKOFF_CAP)
 }
@@ -224,22 +226,51 @@ pub(crate) fn save(state: &ArchiveState, path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Every timestamp form `chrono` wrote loads, and a rewrite emits exactly
+    /// what `chrono` wrote (#322), in `last_sync` and in both pending-fetch
+    /// timestamps (whose `null` form also still loads).
+    #[test]
+    fn state_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let state = |ts: &str| {
+            format!(
+                "{{\n  \"history_id\": \"1000\",\n  \"email_address\": \"user@example.com\",\n  \
+                 \"last_sync\": \"{ts}\",\n  \"pending_fetch\": [\n    {{\n      \"id\": \"m1\",\n      \
+                 \"failures\": 2,\n      \"first_failed_at\": \"{ts}\",\n      \
+                 \"next_retry_at\": \"{ts}\"\n    }}\n  ]\n}}"
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        for (old, new) in crate::test_support::CHRONO_TIMESTAMP_FIXTURES {
+            std::fs::write(&path, state(old)).unwrap();
+            let LoadOutcome::Present(loaded) = load(&path) else {
+                panic!("{old} did not load");
+            };
+            save(&loaded, &path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), state(new), "{old}");
+        }
+
+        let nulls = r#"{"history_id":"1","email_address":"u@example.com","last_sync":"2026-01-01T00:00:00Z","pending_fetch":[{"id":"m1","failures":1,"first_failed_at":null,"next_retry_at":null}]}"#;
+        std::fs::write(&path, nulls).unwrap();
+        let LoadOutcome::Present(loaded) = load(&path) else {
+            panic!("null timestamps did not load");
+        };
+        assert_eq!(loaded.pending_fetch[0].first_failed_at, None);
+        assert_eq!(loaded.pending_fetch[0].next_retry_at, None);
+    }
+
     fn sample_state() -> ArchiveState {
         ArchiveState {
             history_id: "1000".to_string(),
             email_address: "user@example.com".to_string(),
-            last_sync: DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            last_sync: crate::utils::timestamp::parse("2026-01-01T00:00:00Z").unwrap(),
             query: None,
             pending_fetch: Vec::new(),
         }
     }
 
-    fn at(rfc3339: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(rfc3339)
-            .unwrap()
-            .with_timezone(&Utc)
+    fn at(rfc3339: &str) -> Timestamp {
+        crate::utils::timestamp::parse(rfc3339).unwrap()
     }
 
     /// What a bare id string from #1788's `state.json` loads as.
@@ -383,22 +414,22 @@ mod tests {
 
     #[test]
     fn backoff_delay_doubles_from_five_minutes() {
-        assert_eq!(backoff_delay(1), Duration::minutes(5));
-        assert_eq!(backoff_delay(2), Duration::minutes(10));
-        assert_eq!(backoff_delay(3), Duration::minutes(20));
-        assert_eq!(backoff_delay(4), Duration::minutes(40));
+        assert_eq!(backoff_delay(1), SignedDuration::from_mins(5));
+        assert_eq!(backoff_delay(2), SignedDuration::from_mins(10));
+        assert_eq!(backoff_delay(3), SignedDuration::from_mins(20));
+        assert_eq!(backoff_delay(4), SignedDuration::from_mins(40));
     }
 
     #[test]
     fn backoff_delay_is_capped_at_a_day_for_any_failure_count() {
-        assert_eq!(backoff_delay(10), Duration::hours(24));
-        assert_eq!(backoff_delay(1_000), Duration::hours(24));
-        assert_eq!(backoff_delay(u32::MAX), Duration::hours(24));
+        assert_eq!(backoff_delay(10), SignedDuration::from_hours(24));
+        assert_eq!(backoff_delay(1_000), SignedDuration::from_hours(24));
+        assert_eq!(backoff_delay(u32::MAX), SignedDuration::from_hours(24));
     }
 
     #[test]
     fn backoff_delay_treats_zero_failures_like_one() {
-        assert_eq!(backoff_delay(0), Duration::minutes(5));
+        assert_eq!(backoff_delay(0), SignedDuration::from_mins(5));
     }
 
     #[test]

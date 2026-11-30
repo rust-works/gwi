@@ -32,6 +32,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use jiff::Timestamp;
+
 use crate::drive::files_api::FilesApi;
 use crate::drive::lease::ledger::{
     default_lock_wait_timeout, offload_short_blocking_io, LeaseBackup, LeaseLedger, LedgerLock,
@@ -261,7 +263,7 @@ pub(crate) async fn check_and_lock_lease_with_timeout(
             refuse(Some(token), verdict::REFUSED_LEASE_EXPIRED, None);
             return Err(LeaseGateRefusal::Expired);
         };
-        if !record.is_live(chrono::Utc::now()) {
+        if !record.is_live(Timestamp::now()) {
             refuse(Some(token), verdict::REFUSED_LEASE_EXPIRED, None);
             return Err(LeaseGateRefusal::Expired);
         }
@@ -766,6 +768,7 @@ mod tests {
     use crate::drive::lease::ledger::LeaseLedger;
     use crate::test_support::AuditLogGuard;
     use crate::utils::secret::Secret;
+    use jiff::SignedDuration;
 
     /// This module's own seeding needs a caller-supplied token (never
     /// [`crate::drive::test_support::seed_lease`]'s fixed one — several
@@ -780,7 +783,7 @@ mod tests {
             token,
             file_id,
             version,
-            chrono::Duration::hours(1),
+            SignedDuration::from_hours(1),
             LeaseBackup::Bytes {
                 path: std::path::PathBuf::from("/tmp/test-backup"),
                 sha256: "deadbeef".to_string(),
@@ -1568,7 +1571,7 @@ mod tests {
         // What `restore::stamp_backup_restored` does: another row's update,
         // through the lock this write is already holding.
         LeaseLedger::mutate(&lock, &ledger_path, |ledger| {
-            ledger.mark_restored("tok-1", chrono::Utc::now(), Some(42));
+            ledger.mark_restored("tok-1", Timestamp::now(), Some(42));
         })
         .unwrap();
 

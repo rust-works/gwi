@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Where a lease's backup landed (ADR-0080 §3's fidelity split).
@@ -116,11 +116,13 @@ pub(crate) struct LeaseRecord {
     /// Where the backup landed.
     pub(crate) backup: LeaseBackup,
     /// When Touch ID (or the account password) authorised this lease.
-    pub(crate) acquired_at: DateTime<Utc>,
+    #[serde(with = "crate::utils::timestamp::rfc3339")]
+    pub(crate) acquired_at: Timestamp,
     /// Absolute expiry, fixed at acquisition. Never extended by a write —
     /// ADR-0080 §5: the only way to get a fresh window is a fresh
     /// `drive lease acquire`, which means a fresh prompt.
-    pub(crate) expires_at: DateTime<Utc>,
+    #[serde(with = "crate::utils::timestamp::rfc3339")]
+    pub(crate) expires_at: Timestamp,
     /// When this lease's window was ended early — distinct from expiry,
     /// which needs no write to take effect. Set by `drive lease release`
     /// ([`super::release`]), and by `drive lease restore` superseding the
@@ -128,8 +130,12 @@ pub(crate) struct LeaseRecord {
     /// authority to *write*, never its usefulness as a backup: a released
     /// row is still restorable from, and is still kept until
     /// [`super::prune`] drops it together with its backup.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) released_at: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::utils::timestamp::rfc3339::option"
+    )]
+    pub(crate) released_at: Option<Timestamp>,
     /// The token that superseded this row via `drive lease restore`'s
     /// supersede (issue #1685), if that is why it was released — `None` for
     /// a plain `drive lease release` (or for a row that has never been
@@ -149,8 +155,12 @@ pub(crate) struct LeaseRecord {
     /// restored from and still separately expire/be released on its own
     /// schedule, and restoring from an already-expired backup is the
     /// expected common case (§4), not something this field forbids.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) restored_at: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::utils::timestamp::rfc3339::option"
+    )]
+    pub(crate) restored_at: Option<Timestamp>,
     /// The `sheetId` the most recent successful sheet restore from this
     /// row's backup created in the live spreadsheet (issue #1689) — absent
     /// for a `Bytes` restore, and for a row never restored from.
@@ -187,7 +197,7 @@ impl LeaseRecord {
     /// explicitly released. Does **not** check the file's live `version`
     /// against [`Self::version`] — that is the staleness check, a separate
     /// concern evaluated against a fresh `files.get` (ADR-0080 §6).
-    pub(crate) fn is_live(&self, now: DateTime<Utc>) -> bool {
+    pub(crate) fn is_live(&self, now: Timestamp) -> bool {
         self.released_at.is_none() && now < self.expires_at
     }
 }
@@ -360,7 +370,7 @@ pub(crate) enum ReleaseOutcome {
         /// The file the released lease covered.
         file_id: String,
         /// When it would otherwise have expired on its own.
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     },
     /// The row exists but was already expired or already released — left
     /// untouched.
@@ -368,9 +378,9 @@ pub(crate) enum ReleaseOutcome {
         /// The file the row covers.
         file_id: String,
         /// Its expiry, whether or not that is what ended it.
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
         /// When an earlier release ended it, if that is what did.
-        released_at: Option<DateTime<Utc>>,
+        released_at: Option<Timestamp>,
     },
     /// No row in this ledger carries that token.
     NotFound,
@@ -473,7 +483,7 @@ impl LeaseLedger {
     pub(crate) fn live_lease_for_file(
         &self,
         file_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         exclude: Option<&str>,
     ) -> Option<&LeaseRecord> {
         self.0.values().find(|record| {
@@ -501,7 +511,7 @@ impl LeaseLedger {
     pub(crate) fn release(
         &mut self,
         token: &str,
-        at: DateTime<Utc>,
+        at: Timestamp,
         superseded_by: Option<&str>,
     ) -> ReleaseOutcome {
         let Some(rec) = self.0.get_mut(token) else {
@@ -537,7 +547,7 @@ impl LeaseLedger {
     pub(crate) fn mark_restored(
         &mut self,
         token: &str,
-        at: DateTime<Utc>,
+        at: Timestamp,
         restored_sheet_id: Option<i64>,
     ) {
         if let Some(rec) = self.0.get_mut(token) {
@@ -931,7 +941,37 @@ pub(crate) fn offload_short_blocking_io<R>(f: impl FnOnce() -> R) -> R {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use chrono::Duration as ChronoDuration;
+    use jiff::SignedDuration;
+
+    /// Every timestamp form `chrono` wrote (or a user might have edited in) loads,
+    /// and a rewrite emits exactly what `chrono` wrote (#322).
+    #[test]
+    fn ledger_reads_and_rewrites_chrono_timestamps_byte_identically() {
+        let row = |i: usize, ts: &str| {
+            format!(
+                "{{\"token\":\"t{i:02}\",\"file_id\":\"f1\",\"version\":\"1\",\
+                 \"backup\":{{\"kind\":\"bytes\",\"path\":\"/tmp/b\",\"sha256\":\"abc\",\"size\":1}},\
+                 \"acquired_at\":\"{ts}\",\"expires_at\":\"{ts}\",\"released_at\":\"{ts}\",\
+                 \"restored_at\":\"{ts}\"}}\n"
+            )
+        };
+        let fixtures = crate::test_support::CHRONO_TIMESTAMP_FIXTURES;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease-ledger.jsonl");
+        let old: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (old, _))| row(i, old))
+            .collect();
+        std::fs::write(&path, old).unwrap();
+        LeaseLedger::load(&path).unwrap().save(&path).unwrap();
+        let expected: String = fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, new))| row(i, new))
+            .collect();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
 
     fn sample_record(token: &str) -> LeaseRecord {
         LeaseRecord {
@@ -945,8 +985,8 @@ mod tests {
                 size: 42,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: Utc::now(),
-            expires_at: Utc::now() + ChronoDuration::minutes(30),
+            acquired_at: Timestamp::now(),
+            expires_at: Timestamp::now() + SignedDuration::from_mins(30),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -970,27 +1010,27 @@ mod tests {
     #[test]
     fn is_live_true_before_expiry_and_unreleased() {
         let rec = sample_record("t1");
-        assert!(rec.is_live(Utc::now()));
+        assert!(rec.is_live(Timestamp::now()));
     }
 
     #[test]
     fn is_live_false_after_expiry() {
         let rec = sample_record("t1");
-        assert!(!rec.is_live(Utc::now() + ChronoDuration::hours(1)));
+        assert!(!rec.is_live(Timestamp::now() + SignedDuration::from_hours(1)));
     }
 
     #[test]
     fn is_live_false_once_released() {
         let mut rec = sample_record("t1");
-        rec.released_at = Some(Utc::now());
-        assert!(!rec.is_live(Utc::now()));
+        rec.released_at = Some(Timestamp::now());
+        assert!(!rec.is_live(Timestamp::now()));
     }
 
     #[test]
     fn release_with_no_superseder_leaves_superseded_by_unset() {
         let mut ledger = LeaseLedger::default();
         ledger.insert(sample_record("t1"));
-        let outcome = ledger.release("t1", Utc::now(), None);
+        let outcome = ledger.release("t1", Timestamp::now(), None);
         assert!(matches!(outcome, ReleaseOutcome::Released { .. }));
         assert_eq!(ledger.get("t1").unwrap().superseded_by, None);
     }
@@ -999,7 +1039,7 @@ mod tests {
     fn release_with_a_superseder_stamps_superseded_by() {
         let mut ledger = LeaseLedger::default();
         ledger.insert(sample_record("t1"));
-        let outcome = ledger.release("t1", Utc::now(), Some("fresh-token"));
+        let outcome = ledger.release("t1", Timestamp::now(), Some("fresh-token"));
         assert!(matches!(outcome, ReleaseOutcome::Released { .. }));
         assert_eq!(
             ledger.get("t1").unwrap().superseded_by.as_deref(),
@@ -1010,10 +1050,10 @@ mod tests {
     #[test]
     fn releasing_an_already_dead_row_never_stamps_superseded_by() {
         let mut rec = sample_record("t1");
-        rec.expires_at = Utc::now() - ChronoDuration::hours(1);
+        rec.expires_at = Timestamp::now() - SignedDuration::from_hours(1);
         let mut ledger = LeaseLedger::default();
         ledger.insert(rec);
-        let outcome = ledger.release("t1", Utc::now(), Some("fresh-token"));
+        let outcome = ledger.release("t1", Timestamp::now(), Some("fresh-token"));
         assert!(matches!(outcome, ReleaseOutcome::NotLive { .. }));
         assert_eq!(
             ledger.get("t1").unwrap().superseded_by,
@@ -1151,7 +1191,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lease-ledger.jsonl");
         let mut rec = sample_record("t1");
-        rec.expires_at = Utc::now() - ChronoDuration::hours(1);
+        rec.expires_at = Timestamp::now() - SignedDuration::from_hours(1);
         let mut ledger = LeaseLedger::default();
         ledger.insert(rec);
         ledger.save(&path).unwrap();
@@ -1258,7 +1298,7 @@ mod tests {
 
         let lock = LedgerLock::acquire(&path).unwrap();
         let returned = LeaseLedger::mutate(&lock, &path, |ledger| {
-            ledger.mark_restored("t1", Utc::now(), Some(999));
+            ledger.mark_restored("t1", Timestamp::now(), Some(999));
             "ok"
         })
         .unwrap();
@@ -1341,8 +1381,8 @@ mod tests {
             let lock = LedgerLock::acquire(&path).unwrap();
             LeaseLedger::mutate(&lock, &path, |ledger| {
                 ledger.record_write("t1", "9".into(), None);
-                ledger.mark_restored("t1", Utc::now(), Some(7));
-                ledger.release("t1", Utc::now(), Some("t2"));
+                ledger.mark_restored("t1", Timestamp::now(), Some(7));
+                ledger.release("t1", Timestamp::now(), Some("t2"));
             })
             .unwrap();
             let saved: serde_json::Value =
@@ -1417,8 +1457,8 @@ mod tests {
             let lock = LedgerLock::acquire(&path).unwrap();
             LeaseLedger::mutate(&lock, &path, |ledger| {
                 ledger.record_write("t1", "9".into(), None);
-                ledger.mark_restored("t1", Utc::now(), Some(7));
-                ledger.release("t1", Utc::now(), Some("t2"));
+                ledger.mark_restored("t1", Timestamp::now(), Some(7));
+                ledger.release("t1", Timestamp::now(), Some("t2"));
             })
             .unwrap();
             let saved = std::fs::read_to_string(&path).unwrap();
@@ -1478,8 +1518,8 @@ mod tests {
                     let lock = LedgerLock::acquire(&path).unwrap();
                     LeaseLedger::mutate(&lock, &path, |ledger| {
                         ledger.record_write("t1", "9".into(), None);
-                        ledger.mark_restored("t1", Utc::now(), Some(7));
-                        ledger.release("t1", Utc::now(), None);
+                        ledger.mark_restored("t1", Timestamp::now(), Some(7));
+                        ledger.release("t1", Timestamp::now(), None);
                     })
                     .unwrap();
                     let saved = std::fs::read_to_string(&path).unwrap();
@@ -1540,8 +1580,8 @@ mod tests {
         let lock = LedgerLock::acquire(&path).unwrap();
         LeaseLedger::mutate(&lock, &path, |ledger| {
             ledger.record_write("t1", "9".into(), None);
-            ledger.mark_restored("t1", Utc::now(), Some(7));
-            ledger.release("t1", Utc::now(), Some("t2"));
+            ledger.mark_restored("t1", Timestamp::now(), Some(7));
+            ledger.release("t1", Timestamp::now(), Some("t2"));
         })
         .unwrap();
 

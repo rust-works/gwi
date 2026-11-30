@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::SecondsFormat;
 use clap::Parser;
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -367,7 +366,7 @@ pub(crate) fn deferred_warning_lines(deferred: &[DeferredFetch]) -> Vec<String> 
     for entry in deferred.iter().take(DEFERRED_LINES_SHOWN) {
         let next = entry.next_retry_at.map_or_else(
             || "unscheduled".to_string(),
-            |at| at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            crate::utils::timestamp::to_rfc3339_secs,
         );
         let reason = entry
             .last_error
@@ -421,6 +420,7 @@ mod tests {
     use crate::gmail::auth::{GmailCredentials, GmailScope};
     use crate::utils::secret::Secret;
     use base64::Engine as _;
+    use jiff::Timestamp;
 
     fn test_credentials() -> GmailCredentials {
         GmailCredentials {
@@ -715,11 +715,7 @@ mod tests {
         DeferredFetch {
             id: id.to_string(),
             failures,
-            next_retry_at: Some(
-                chrono::DateTime::parse_from_rfc3339("2026-01-01T00:40:00Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
-            ),
+            next_retry_at: Some(crate::utils::timestamp::parse("2026-01-01T00:40:00Z").unwrap()),
             last_error: Some("rate limited".to_string()),
         }
     }
@@ -811,13 +807,13 @@ mod tests {
             &state::ArchiveState {
                 history_id: "1".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: chrono::Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: vec![state::PendingFetch::failed(
                     None,
                     "m1",
                     "rate limited",
-                    chrono::Utc::now(),
+                    Timestamp::now(),
                 )],
             },
             &output_dir.join("state.json"),
@@ -992,7 +988,7 @@ Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
     }
 
     fn expected_attachment_path(output_dir: &std::path::Path) -> PathBuf {
-        let date = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+        let date = crate::utils::timestamp::from_millis(1_700_000_000_000).unwrap();
         shard::attachments_dir(output_dir, "m1", Some(date)).join("report.pdf")
     }
 

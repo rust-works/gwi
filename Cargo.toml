@@ -78,7 +78,6 @@ mcp = ["dep:rmcp"]
 [dependencies]
 anyhow = "1.0"
 base64 = "0.23"
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "color"] }
 crossterm = "0.29"
 csv = "1.3"
@@ -92,7 +91,8 @@ indicatif = "0.18"
 # --time-zone` can refuse an unknown zone locally: the Sheets API accepts one
 # with a 200 and silently resets the workbook to `Etc/GMT` (omni-dev issue #1938).
 # Compile-time data, no system-zoneinfo I/O. Replaces the unmaintained `chrono-tz`
-# (#318); gwi's remaining `chrono` use moves to `jiff` in #322.
+# (#318) and `chrono` (#322). The `serde` feature stays off on purpose: timestamps
+# are serialized through `utils::timestamp`, which writes chrono's exact format.
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 mail-builder = { version = "1.0.0", default-features = false }
 mail-parser = "0.11"
