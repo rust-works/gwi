@@ -35,6 +35,8 @@ jobs:
       with:
         toolchain: ${{ matrix.rust }}
     - uses: Swatinem/rust-cache@v2
+    # Keep both feature sets in step with the pre-commit checklist in CLAUDE.md, AGENTS.md and
+    # CONTRIBUTING.md (#319).
     - run: cargo test --verbose
     # The `mcp` feature adds the `gwi-mcp` server and its tests. It is a second step, not a
     # matrix leg, so the required `Test (stable)` and `Test (nightly)` contexts keep their names.
@@ -161,6 +163,8 @@ jobs:
       with:
         components: clippy
     - uses: Swatinem/rust-cache@v2
+    # Keep both feature sets in step with the pre-commit checklist in CLAUDE.md, AGENTS.md and
+    # CONTRIBUTING.md (#319).
     - run: cargo clippy --all-targets -- -D warnings
     - run: cargo clippy --all-targets --features mcp -- -D warnings
 

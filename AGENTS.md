@@ -16,21 +16,31 @@ strategy (Phase 1) is undecided, so do not copy modules from omni-dev ad hoc.
   Prune it as the code it describes does or does not arrive. Use the tag lookup at the top.
 - Commits use conventional format, enforced by `commit-lint.yml`. Scopes live in
   `.omni-dev/scopes.yaml`; check locally with `omni-dev git commit message lint origin/main..HEAD`.
-- Before a commit run `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`
-  and `cargo test`. Also run both doc builds that CI's `Docs` job runs, because a public doc
-  comment that links to a private item passes those three and fails there. Run both: the
-  public-only build is the one that catches it.
+- Before a commit run these, which match CI. Clippy and the tests run with and without
+  `--features mcp`, because code behind the feature (the `gwi-mcp` server) is otherwise not
+  checked until CI. Run both doc builds: a public doc comment that links to a private item
+  passes everything else, and only the public-only build catches it.
 
   ```bash
+  cargo fmt --all -- --check
+  cargo clippy --all-targets -- -D warnings
+  cargo clippy --all-targets --features mcp -- -D warnings
+  cargo test
+  cargo test --features mcp
   RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --features mcp
   RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features mcp
   ```
 
 - `main` is protected and merges with a **merge commit** through a merge queue (set by the
   queue's ruleset; rebase merging stays enabled on the repo but the queue does not use it).
-  Open a pull request and run `gh pr merge`, never `--admin`. If a non-required check is
-  red `gh pr merge` falls back to auto-merge, which is disabled here; enqueue with the
-  merge queue button, or the `enqueuePullRequest` GraphQL mutation.
+  Open a pull request and never merge with `--admin`. `gh pr merge` does not work here, even
+  with every check green: it falls back to auto-merge, which is disabled. Enqueue with the
+  merge queue button, or the `enqueuePullRequest` GraphQL mutation:
+
+  ```bash
+  gh api graphql -f query='mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}' \
+    -f id="$(gh pr view <number> --json id --jq .id)"
+  ```
 - Merge commits were chosen because GitHub refuses to rebase-merge a pull request of a few
   hundred commits (`rebaseable: false` although `mergeable: true`), which the omni-dev
   history import (591 commits) hit. Squash merging stays off: it discards history.
