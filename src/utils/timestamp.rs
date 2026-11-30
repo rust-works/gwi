@@ -296,67 +296,6 @@ mod tests {
         }
     }
 
-    /// Pins [`CHRONO_FORMS`] to `chrono` itself while it is still a dependency.
-    #[test]
-    fn chrono_forms_are_what_chrono_writes() {
-        use chrono::{DateTime, SecondsFormat};
-        for &(secs, nanos, auto, whole, millis, shown) in CHRONO_FORMS {
-            let c = DateTime::from_timestamp(secs, u32::try_from(nanos).unwrap()).unwrap();
-            assert_eq!(c.to_rfc3339_opts(SecondsFormat::AutoSi, true), auto);
-            assert_eq!(c.to_rfc3339_opts(SecondsFormat::Secs, true), whole);
-            assert_eq!(c.to_rfc3339_opts(SecondsFormat::Millis, true), millis);
-            assert_eq!(c.to_string(), shown);
-            assert_eq!(serde_json::to_string(&c).unwrap(), format!("\"{auto}\""));
-        }
-        for (old, new) in crate::test_support::CHRONO_TIMESTAMP_FIXTURES {
-            let c: DateTime<chrono::Utc> = serde_json::from_str(&format!("\"{old}\"")).unwrap();
-            assert_eq!(
-                serde_json::to_string(&c).unwrap(),
-                format!("\"{new}\""),
-                "{old}"
-            );
-        }
-    }
-
-    /// Sweeps many instants through both crates while `chrono` is a dependency.
-    #[test]
-    fn helpers_agree_with_chrono_across_a_sweep() {
-        use chrono::{DateTime, SecondsFormat};
-        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
-        for i in 0..20_000_u32 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            let secs =
-                i64::try_from(x % 253_402_207_199).unwrap() - 62_135_596_800 * i64::from(i % 2);
-            let nanos = match i % 4 {
-                0 => 0,
-                1 => u32::try_from(x % 1_000).unwrap() * 1_000_000,
-                2 => u32::try_from(x % 1_000_000).unwrap() * 1_000,
-                _ => u32::try_from(x % 1_000_000_000).unwrap(),
-            };
-            let c = DateTime::from_timestamp(secs, nanos).unwrap();
-            let t = ts(secs, i32::try_from(nanos).unwrap());
-            assert_eq!(
-                to_rfc3339(t),
-                c.to_rfc3339_opts(SecondsFormat::AutoSi, true)
-            );
-            assert_eq!(
-                to_rfc3339_secs(t),
-                c.to_rfc3339_opts(SecondsFormat::Secs, true)
-            );
-            assert_eq!(
-                to_rfc3339_millis(t),
-                c.to_rfc3339_opts(SecondsFormat::Millis, true)
-            );
-            assert_eq!(display(t).to_string(), c.to_string());
-            assert_eq!(as_millis(t), c.timestamp_millis());
-            let back: DateTime<chrono::Utc> = to_rfc3339(t).parse().unwrap();
-            assert_eq!(back, c);
-            assert_eq!(parse(&c.to_rfc3339()).unwrap(), t);
-        }
-    }
-
     /// Dates `chrono`'s `%Y-%m-%d` accepted (`Some`) or refused (`None`).
     const CHRONO_YMD: &[(&str, Option<&str>)] = &[
         ("2026-07-01", Some("2026-07-01")),
@@ -379,17 +318,6 @@ mod tests {
     fn parse_ymd_matches_chrono() {
         for &(input, want) in CHRONO_YMD {
             let got = parse_ymd(input).map(|d| d.to_string());
-            assert_eq!(got.as_deref(), want, "{input:?}");
-        }
-    }
-
-    /// Pins [`CHRONO_YMD`] to `chrono` itself while it is still a dependency.
-    #[test]
-    fn chrono_ymd_is_what_chrono_parses() {
-        for &(input, want) in CHRONO_YMD {
-            let got = chrono::NaiveDate::parse_from_str(input, "%Y-%m-%d")
-                .ok()
-                .map(|d| d.to_string());
             assert_eq!(got.as_deref(), want, "{input:?}");
         }
     }
