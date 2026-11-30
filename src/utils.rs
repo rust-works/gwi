@@ -18,6 +18,5 @@ pub mod secret_env;
 pub mod settings;
 pub(crate) mod settings_json;
 pub mod terminal;
-#[allow(dead_code)] // Its callers move over from chrono in the next commit (#322).
 pub(crate) mod timestamp;
 pub mod token;

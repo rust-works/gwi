@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::cli::gmail::format::{write_scalar_jsonl, JsonlSerialize};
@@ -94,7 +94,8 @@ pub(crate) struct DeferredFetch {
     pub(crate) id: String,
     /// Consecutive failed attempts so far.
     pub(crate) failures: u32,
-    pub(crate) next_retry_at: Option<DateTime<Utc>>,
+    #[serde(with = "crate::utils::timestamp::rfc3339::option")]
+    pub(crate) next_retry_at: Option<Timestamp>,
     pub(crate) last_error: Option<String>,
 }
 

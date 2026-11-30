@@ -1457,6 +1457,7 @@ mod tests {
     use crate::drive::test_support::seed_lease;
     use crate::test_support::env::MapEnv;
     use crate::utils::secret::Secret;
+    use jiff::{SignedDuration, Timestamp};
     use std::collections::HashSet;
 
     fn test_credentials() -> DriveCredentials {
@@ -3619,8 +3620,8 @@ mod tests {
                 size: 0,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::hours(2),
-            expires_at: chrono::Utc::now() - chrono::Duration::hours(1),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(2),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(1),
             released_at: None,
             superseded_by: None,
             restored_at: None,

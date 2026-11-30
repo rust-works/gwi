@@ -94,6 +94,33 @@ pub(crate) fn parse(s: &str) -> Result<Timestamp, jiff::Error> {
     s.parse()
 }
 
+/// `chrono`'s `NaiveDate::parse_from_str(s, "%Y-%m-%d")`, which user-supplied
+/// dates (`--since`, `--until`, `--date-between`) are parsed with.
+pub(crate) fn parse_ymd(s: &str) -> Option<jiff::civil::Date> {
+    jiff::civil::Date::strptime("%Y-%m-%d", s).ok()
+}
+
+/// The instant a UTC civil datetime names (`chrono`'s `NaiveDateTime::and_utc`).
+///
+/// `jiff`'s timestamps stop a day short of the civil range at each end
+/// (`9999-12-30T22:00Z` at the top), where `chrono`'s went on; a civil time
+/// past either end becomes [`Timestamp::MAX`] or [`Timestamp::MIN`], which
+/// orders the same against every representable instant.
+pub(crate) fn from_utc(dt: jiff::civil::DateTime) -> Timestamp {
+    jiff::tz::Offset::UTC
+        .to_timestamp(dt)
+        .unwrap_or(if dt.year() > 0 {
+            Timestamp::MAX
+        } else {
+            Timestamp::MIN
+        })
+}
+
+/// The UTC civil datetime of `ts`, for its calendar fields.
+pub(crate) fn to_utc(ts: Timestamp) -> jiff::civil::DateTime {
+    jiff::tz::Offset::UTC.to_datetime(ts)
+}
+
 /// `chrono`'s `DateTime::from_timestamp_millis`: `None` when out of range.
 pub(crate) fn from_millis(ms: i64) -> Option<Timestamp> {
     Timestamp::from_millisecond(ms).ok()
@@ -330,6 +357,43 @@ mod tests {
         }
     }
 
+    /// Dates `chrono`'s `%Y-%m-%d` accepted (`Some`) or refused (`None`).
+    const CHRONO_YMD: &[(&str, Option<&str>)] = &[
+        ("2026-07-01", Some("2026-07-01")),
+        ("2026-7-1", Some("2026-07-01")),
+        ("2024-02-29", Some("2024-02-29")),
+        ("0001-01-01", Some("0001-01-01")),
+        ("2026-02-29", None),
+        ("2026-13-01", None),
+        ("2026-00-10", None),
+        ("2026-01-32", None),
+        ("2026/07/01", None),
+        ("2026-07-01T00:00:00Z", None),
+        ("2026-07", None),
+        ("", None),
+        ("not-a-date", None),
+        ("today", None),
+    ];
+
+    #[test]
+    fn parse_ymd_matches_chrono() {
+        for &(input, want) in CHRONO_YMD {
+            let got = parse_ymd(input).map(|d| d.to_string());
+            assert_eq!(got.as_deref(), want, "{input:?}");
+        }
+    }
+
+    /// Pins [`CHRONO_YMD`] to `chrono` itself while it is still a dependency.
+    #[test]
+    fn chrono_ymd_is_what_chrono_parses() {
+        for &(input, want) in CHRONO_YMD {
+            let got = chrono::NaiveDate::parse_from_str(input, "%Y-%m-%d")
+                .ok()
+                .map(|d| d.to_string());
+            assert_eq!(got.as_deref(), want, "{input:?}");
+        }
+    }
+
     #[test]
     fn parse_reads_every_chrono_form() {
         for &(secs, nanos, auto, ..) in CHRONO_FORMS {
@@ -341,6 +405,22 @@ mod tests {
         assert!(parse("2026-09-11").is_err());
         assert!(parse("2026-09-11T10:20:30").is_err());
         assert!(parse("not a timestamp").is_err());
+    }
+
+    #[test]
+    fn utc_civil_conversions_round_trip() {
+        let dt = jiff::civil::date(2026, 9, 11).at(10, 20, 30, 120_000_000);
+        let t = from_utc(dt);
+        assert_eq!(to_rfc3339(t), "2026-09-11T10:20:30.120Z");
+        assert_eq!(to_utc(t), dt);
+        assert_eq!(
+            from_utc(jiff::civil::date(9999, 12, 31).at(23, 59, 59, 0)),
+            Timestamp::MAX
+        );
+        assert_eq!(
+            from_utc(jiff::civil::date(-9999, 1, 1).at(0, 0, 0, 0)),
+            Timestamp::MIN
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Utc};
+use jiff::Timestamp;
 
 /// Directory name used when a message has no parseable `internal_date`.
 /// Rare in practice — Gmail populates it regardless of the requested
@@ -24,10 +24,12 @@ const UNKNOWN_DATE_BUCKET: &str = "unknown-date";
 
 /// Builds `<archive_root>/messages/<year>/<month>/<day>/<id>.eml`, or
 /// `<archive_root>/messages/unknown-date/<id>.eml` when `date` is `None`.
-pub(crate) fn shard_path(archive_root: &Path, id: &str, date: Option<DateTime<Utc>>) -> PathBuf {
+pub(crate) fn shard_path(archive_root: &Path, id: &str, date: Option<Timestamp>) -> PathBuf {
     let mut path = archive_root.join("messages");
     match date {
         Some(date) => {
+            // The UTC calendar day, as before.
+            let date = crate::utils::timestamp::to_utc(date);
             path.push(format!("{:04}", date.year()));
             path.push(format!("{:02}", date.month()));
             path.push(format!("{:02}", date.day()));
@@ -44,11 +46,7 @@ pub(crate) fn shard_path(archive_root: &Path, id: &str, date: Option<DateTime<Ut
 /// the same day-bucket, not a new top-level scheme — `<id>.eml` (a file)
 /// and `<id>/` (a directory) are distinct filesystem entries, so the two
 /// never collide.
-pub(crate) fn attachments_dir(
-    archive_root: &Path,
-    id: &str,
-    date: Option<DateTime<Utc>>,
-) -> PathBuf {
+pub(crate) fn attachments_dir(archive_root: &Path, id: &str, date: Option<Timestamp>) -> PathBuf {
     let mut path = shard_path(archive_root, id, date);
     path.set_extension("");
     path.push("attachments");
@@ -59,10 +57,9 @@ pub(crate) fn attachments_dir(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
-    fn date(y: i32, m: u32, d: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap()
+    fn date(y: i16, m: i8, d: i8) -> Timestamp {
+        crate::utils::timestamp::from_utc(jiff::civil::date(y, m, d).at(0, 0, 0, 0))
     }
 
     #[test]

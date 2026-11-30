@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use jiff::SignedDuration;
 
 use crate::cli::drive::format::{output_as, OutputFormat};
 use crate::cli::format::sanitize_for_terminal;
@@ -18,11 +19,12 @@ use crate::drive::lease::restore::{self, RestoreOptions, RestoreResult};
 use crate::drive::lease::settings as lease_settings;
 use crate::drive::sheets::client::SheetsClient;
 use crate::utils::settings::{Settings, SettingsEnv};
+use crate::utils::timestamp::display;
 
 /// Validates `--expiry-minutes` before anything else runs — no network
 /// call, no Touch ID prompt — so a bad value is a clean parse error instead
 /// of either an instantly-dead lease (a non-positive value) or a panic
-/// (`chrono::Duration::minutes` overflowing on an extreme one). The
+/// (`SignedDuration::minutes` overflowing on an extreme one). The
 /// accepted range itself ([`MIN_EXPIRY_MINUTES`]/[`MAX_EXPIRY_MINUTES`]) is
 /// owned by the engine, not duplicated here, so the CLI parser and the
 /// engine's own defense-in-depth check (issue #1664 review finding) can't
@@ -198,7 +200,7 @@ pub struct LeaseFlags {
 /// `GWI_DRIVE_LEASE_*`/`settings.json`/hard-coded defaults.
 pub(crate) struct ResolvedLeaseFlags {
     pub(crate) backup_dir: std::path::PathBuf,
-    pub(crate) expiry: chrono::Duration,
+    pub(crate) expiry: SignedDuration,
     pub(crate) auth_policy: AuthPolicy,
     pub(crate) allow_headless: bool,
 }
@@ -219,7 +221,7 @@ impl LeaseFlags {
         let profile = crate::utils::settings::active_profile_from(&crate::utils::env::SystemEnv);
         let env = SettingsEnv::from_settings(loaded, profile.as_deref());
         let backup_dir = lease_settings::resolve_backup_dir(self.backup_dir, &env, &lease)?;
-        let expiry = chrono::Duration::minutes(lease_settings::resolve_expiry_minutes(
+        let expiry = SignedDuration::from_mins(lease_settings::resolve_expiry_minutes(
             self.expiry_minutes,
             &env,
             &lease,
@@ -527,7 +529,10 @@ fn print_result(result: &AcquireResult) {
                     format!("Drive copy {}", sanitize_for_terminal(file_id))
                 }
             };
-            eprintln!("Backed up to {backup_desc} (expires {expires_at})");
+            eprintln!(
+                "Backed up to {backup_desc} (expires {})",
+                display(*expires_at)
+            );
             if *headless_waiver {
                 eprintln!(
                     "Warning: acquired under the headless opt-out (ADR-0080 §8) — no \
@@ -538,8 +543,9 @@ fn print_result(result: &AcquireResult) {
         AcquireResult::AlreadyLeased { token, expires_at } => {
             println!("{token}");
             eprintln!(
-                "A live lease already covers this file (expires {expires_at}) — reusing its \
-                 token rather than minting a second one"
+                "A live lease already covers this file (expires {}) — reusing its \
+                 token rather than minting a second one",
+                display(*expires_at)
             );
         }
         AcquireResult::RefusedNativeDocument => {
@@ -580,7 +586,8 @@ fn print_restore_result(result: &RestoreResult) {
             };
             eprintln!(
                 "Restored. Backed up the pre-restore content to {backup_desc} (expires \
-                 {expires_at})"
+                 {})",
+                display(*expires_at)
             );
             if *headless_waiver {
                 eprintln!(
@@ -611,9 +618,10 @@ fn print_restore_result(result: &RestoreResult) {
             };
             eprintln!(
                 "Restored sheet '{}' (id {sheet_id}) back into spreadsheet {}. Backed up the \
-                 pre-restore content to {backup_desc} (expires {expires_at})",
+                 pre-restore content to {backup_desc} (expires {})",
                 sanitize_for_terminal(sheet_title),
-                sanitize_for_terminal(spreadsheet_id)
+                sanitize_for_terminal(spreadsheet_id),
+                display(*expires_at)
             );
             if *headless_waiver {
                 eprintln!(
@@ -629,7 +637,7 @@ fn print_restore_result(result: &RestoreResult) {
             restored_at,
             live_lease,
         } => {
-            let when = restored_at.map_or_else(String::new, |at| format!(" on {at}"));
+            let when = restored_at.map_or_else(String::new, |at| format!(" on {}", display(at)));
             eprintln!(
                 "Refused: this backup's deleted sheet was already restored{when} into \
                  spreadsheet {} as '{}' (id {sheet_id}), which is still there — restoring \
@@ -644,7 +652,7 @@ fn print_restore_result(result: &RestoreResult) {
                     "A lease is still live for this file (expires {}, not necessarily minted \
                      by that earlier restore) — present it to `--lease` rather than spending \
                      another prompt",
-                    lease.expires_at
+                    display(lease.expires_at)
                 );
             }
         }
@@ -694,8 +702,9 @@ fn print_restore_result(result: &RestoreResult) {
             println!("{token}");
             eprintln!(
                 "Refused: a different live lease already covers this file (expires \
-                 {expires_at}) — its token is printed above. Present it to `--lease`, or stand \
+                 {}) — its token is printed above. Present it to `--lease`, or stand \
                  it down with `gwi drive lease release {}` and re-run this restore.",
+                display(*expires_at),
                 sanitize_for_terminal(token)
             );
         }
@@ -732,11 +741,12 @@ fn print_restore_result(result: &RestoreResult) {
             // first.
             eprintln!(
                 "Failed: {detail}\nA fresh lease was minted before the failure and is still \
-                 live (expires {expires_at}) — present it to `--lease` for an ordinary write.\n\
+                 live (expires {}) — present it to `--lease` for an ordinary write.\n\
                  Do not restore from it: its backup is this file's pre-restore content, which \
                  is what you were undoing.\nTo retry the restore, stand it down first:\n  \
                  gwi drive lease release {}\n  gwi drive lease restore <the original \
                  backup token>",
+                display(*expires_at),
                 sanitize_for_terminal(token)
             );
         }
@@ -751,10 +761,11 @@ fn print_release_result(result: &ReleaseResult) {
             expires_at,
         } => {
             eprintln!(
-                "Released {} (covered file {}, would have expired {expires_at}). Its backup is \
+                "Released {} (covered file {}, would have expired {}). Its backup is \
                  kept — `gwi drive lease restore {}` still works.",
                 sanitize_for_terminal(token),
                 sanitize_for_terminal(file_id),
+                display(*expires_at),
                 sanitize_for_terminal(token)
             );
         }
@@ -765,8 +776,8 @@ fn print_release_result(result: &ReleaseResult) {
             released_at,
         } => {
             let cause = match released_at {
-                Some(at) => format!("it was already released on {at}"),
-                None => format!("it expired on {expires_at}"),
+                Some(at) => format!("it was already released on {}", display(*at)),
+                None => format!("it expired on {}", display(*expires_at)),
             };
             eprintln!(
                 "Nothing to do: lease {} (covered file {}) is not live — {cause}. Its backup is \
@@ -791,6 +802,7 @@ mod tests {
     use super::*;
     use crate::drive::auth::{DriveCredentials, DriveGrantedScopes};
     use crate::utils::secret::Secret;
+    use jiff::Timestamp;
 
     fn test_credentials() -> DriveCredentials {
         DriveCredentials {
@@ -1002,8 +1014,8 @@ mod tests {
                 size: b"original".len() as u64,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::hours(2),
-            expires_at: chrono::Utc::now() - chrono::Duration::hours(1),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(2),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(1),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -1043,7 +1055,7 @@ mod tests {
         for result in [
             RestoreResult::Restored {
                 new_token: "tok-1".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 backup: LeaseBackup::Bytes {
                     path: std::path::PathBuf::from("/tmp/backup"),
                     sha256: "deadbeef".to_string(),
@@ -1054,7 +1066,7 @@ mod tests {
             },
             RestoreResult::Restored {
                 new_token: "tok-2".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 backup: LeaseBackup::DriveCopy {
                     file_id: "copy-1".to_string(),
                     extra: serde_json::Map::new(),
@@ -1063,7 +1075,7 @@ mod tests {
             },
             RestoreResult::RestoredSheet {
                 new_token: "tok-5".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 backup: LeaseBackup::DriveCopy {
                     file_id: "copy-2".to_string(),
                     extra: serde_json::Map::new(),
@@ -1079,10 +1091,10 @@ mod tests {
                 spreadsheet_id: "sheet-1".to_string(),
                 sheet_id: 999,
                 sheet_title: "Deleted".to_string(),
-                restored_at: Some(chrono::Utc::now()),
+                restored_at: Some(Timestamp::now()),
                 live_lease: Some(restore::LiveLease {
                     token: "tok-6".to_string(),
-                    expires_at: chrono::Utc::now(),
+                    expires_at: Timestamp::now(),
                 }),
             },
             RestoreResult::SheetAlreadyRestored {
@@ -1107,7 +1119,7 @@ mod tests {
             },
             RestoreResult::AlreadyLeased {
                 token: "tok-3".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
             },
             RestoreResult::RefusedNativeDocument,
             RestoreResult::RefusedConcurrentChange {
@@ -1124,7 +1136,7 @@ mod tests {
             },
             RestoreResult::FreshLeaseButWriteFailed {
                 token: "tok-4".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 detail: "boom".to_string(),
             },
         ] {
@@ -1138,19 +1150,19 @@ mod tests {
             ReleaseResult::Released {
                 token: "tok-1".to_string(),
                 file_id: "file-1".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
             },
             // Both causes of "not live": an earlier release, and plain expiry.
             ReleaseResult::NotLive {
                 token: "tok-2".to_string(),
                 file_id: "file-1".to_string(),
-                expires_at: chrono::Utc::now(),
-                released_at: Some(chrono::Utc::now()),
+                expires_at: Timestamp::now(),
+                released_at: Some(Timestamp::now()),
             },
             ReleaseResult::NotLive {
                 token: "tok-3".to_string(),
                 file_id: "file-1".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 released_at: None,
             },
             ReleaseResult::NoSuchToken,
@@ -1185,8 +1197,8 @@ mod tests {
                 file_id: "copy-1".to_string(),
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now(),
-            expires_at: chrono::Utc::now() + chrono::Duration::minutes(30),
+            acquired_at: Timestamp::now(),
+            expires_at: Timestamp::now() + SignedDuration::from_mins(30),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -1206,7 +1218,7 @@ mod tests {
         let reloaded = crate::drive::lease::ledger::LeaseLedger::load(&ledger_path).unwrap();
         let record = reloaded.get("live-token").expect("the row is kept");
         assert!(record.released_at.is_some());
-        assert!(!record.is_live(chrono::Utc::now()));
+        assert!(!record.is_live(Timestamp::now()));
     }
 
     #[test]
@@ -1278,7 +1290,7 @@ mod tests {
                 assert_eq!(resolved.auth_policy, AuthPolicy::DeviceOwner);
                 assert!(!resolved.allow_headless);
                 assert!(resolved.backup_dir.ends_with("drive-backups"));
-                assert_eq!(resolved.expiry, chrono::Duration::minutes(30));
+                assert_eq!(resolved.expiry, SignedDuration::from_mins(30));
             },
         );
     }
@@ -1288,7 +1300,7 @@ mod tests {
         for result in [
             AcquireResult::Acquired {
                 token: "tok-1".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 backup: LeaseBackup::Bytes {
                     path: std::path::PathBuf::from("/tmp/backup"),
                     sha256: "deadbeef".to_string(),
@@ -1300,7 +1312,7 @@ mod tests {
             },
             AcquireResult::Acquired {
                 token: "tok-2".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
                 backup: LeaseBackup::DriveCopy {
                     file_id: "copy-1".to_string(),
                     extra: serde_json::Map::new(),
@@ -1310,7 +1322,7 @@ mod tests {
             },
             AcquireResult::AlreadyLeased {
                 token: "tok-3".to_string(),
-                expires_at: chrono::Utc::now(),
+                expires_at: Timestamp::now(),
             },
             AcquireResult::RefusedNativeDocument,
             AcquireResult::RefusedConcurrentChange {
@@ -1437,7 +1449,7 @@ mod tests {
 
     #[test]
     fn expiry_minutes_past_i64_range_is_a_clean_parse_error_not_a_panic() {
-        // Would overflow `chrono::Duration::minutes` if it ever reached
+        // Would overflow `SignedDuration::minutes` if it ever reached
         // that call — must be rejected as a plain integer-parse failure
         // instead, well before the range check.
         let err = parse_err(&[
@@ -1556,8 +1568,8 @@ mod tests {
                 size: 5,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::days(10),
-            expires_at: chrono::Utc::now() - chrono::Duration::days(9),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(10 * 24),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(9 * 24),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -1611,8 +1623,8 @@ mod tests {
                 size: 100,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::hours(3),
-            expires_at: chrono::Utc::now() - chrono::Duration::hours(2),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(3),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(2),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -1630,8 +1642,8 @@ mod tests {
                 size: 100,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::hours(2),
-            expires_at: chrono::Utc::now() - chrono::Duration::hours(1),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(2),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(1),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -1682,8 +1694,8 @@ mod tests {
                 size: 5,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::days(10),
-            expires_at: chrono::Utc::now() - chrono::Duration::days(9),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(10 * 24),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(9 * 24),
             released_at: None,
             superseded_by: None,
             restored_at: None,

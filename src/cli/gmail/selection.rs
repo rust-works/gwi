@@ -12,8 +12,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use clap::Args;
+use jiff::Timestamp;
 
 use crate::cli::gmail::sync::manifest::{Manifest, ManifestRecord};
 
@@ -96,8 +96,8 @@ impl SelectionArgs {
 #[derive(Debug, Default)]
 pub(crate) struct Selection {
     all: bool,
-    since: Option<DateTime<Utc>>,
-    until: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
     ids: HashSet<String>,
     source_label: Option<String>,
 }
@@ -203,21 +203,19 @@ impl Selection {
 /// Parses `YYYY-MM-DD` as the first instant of that UTC day (`--since`'s
 /// lower bound), mirroring `crate::cli::log::query::parse_time_bound`'s
 /// date-only case.
-fn parse_date_bound_start(s: &str) -> Result<DateTime<Utc>> {
-    let date = NaiveDate::parse_from_str(s, "%Y-%m-%d")
-        .with_context(|| format!("invalid date {s:?} (expected YYYY-MM-DD)"))?;
-    Ok(date.and_time(NaiveTime::MIN).and_utc())
+fn parse_date_bound_start(s: &str) -> Result<Timestamp> {
+    crate::utils::timestamp::parse_ymd(s)
+        .map(|date| crate::utils::timestamp::from_utc(date.at(0, 0, 0, 0)))
+        .with_context(|| format!("invalid date {s:?} (expected YYYY-MM-DD)"))
 }
 
 /// Parses `YYYY-MM-DD` as the last instant of that UTC day (`--until`'s
 /// upper bound), so `--until` is inclusive of the whole named day rather
 /// than excluding everything after its midnight.
-fn parse_date_bound_end(s: &str) -> Result<DateTime<Utc>> {
-    let date = NaiveDate::parse_from_str(s, "%Y-%m-%d")
-        .with_context(|| format!("invalid date {s:?} (expected YYYY-MM-DD)"))?;
-    let end_of_day = NaiveTime::from_hms_milli_opt(23, 59, 59, 999)
-        .unwrap_or_else(|| unreachable!("23:59:59.999 is always a valid time"));
-    Ok(date.and_time(end_of_day).and_utc())
+fn parse_date_bound_end(s: &str) -> Result<Timestamp> {
+    crate::utils::timestamp::parse_ymd(s)
+        .map(|date| crate::utils::timestamp::from_utc(date.at(23, 59, 59, 999_000_000)))
+        .with_context(|| format!("invalid date {s:?} (expected YYYY-MM-DD)"))
 }
 
 /// Reads one id per line from `path` (`-` for stdin), skipping blank lines
@@ -247,6 +245,13 @@ fn read_ids_from(path: &std::path::Path) -> Result<Vec<String>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Epoch milliseconds of a UTC civil time, as Gmail's `internalDate` holds.
+    fn utc_millis(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8, ms: i32) -> i64 {
+        crate::utils::timestamp::as_millis(crate::utils::timestamp::from_utc(
+            jiff::civil::date(y, mo, d).at(h, mi, s, ms * 1_000_000),
+        ))
+    }
 
     fn sample_record(id: &str) -> ManifestRecord {
         ManifestRecord {
@@ -401,7 +406,7 @@ mod tests {
     fn ensure_requested_ids_selectable_rejects_a_soft_deleted_id() {
         let mut manifest = Manifest::default();
         manifest.upsert(ManifestRecord {
-            deleted_at: Some(Utc::now()),
+            deleted_at: Some(Timestamp::now()),
             ..sample_record("m1")
         });
         let selection = Selection::from_args(&SelectionArgs {
@@ -457,21 +462,9 @@ mod tests {
             ..SelectionArgs::default()
         };
         let selection = Selection::from_args(&args).unwrap();
-        let jan1_start = NaiveDate::from_ymd_opt(2026, 1, 1)
-            .unwrap()
-            .and_time(NaiveTime::MIN)
-            .and_utc()
-            .timestamp_millis();
-        let jan2_end = NaiveDate::from_ymd_opt(2026, 1, 2)
-            .unwrap()
-            .and_time(NaiveTime::from_hms_milli_opt(23, 59, 59, 999).unwrap())
-            .and_utc()
-            .timestamp_millis();
-        let jan3_start = NaiveDate::from_ymd_opt(2026, 1, 3)
-            .unwrap()
-            .and_time(NaiveTime::MIN)
-            .and_utc()
-            .timestamp_millis();
+        let jan1_start = utc_millis(2026, 1, 1, 0, 0, 0, 0);
+        let jan2_end = utc_millis(2026, 1, 2, 23, 59, 59, 999);
+        let jan3_start = utc_millis(2026, 1, 3, 0, 0, 0, 0);
         assert!(selection.matches(&dated_record("m1", jan1_start)));
         assert!(selection.matches(&dated_record("m2", jan2_end)));
         assert!(!selection.matches(&dated_record("m3", jan3_start)));
@@ -484,11 +477,7 @@ mod tests {
             ..SelectionArgs::default()
         };
         let selection = Selection::from_args(&args).unwrap();
-        let jan1_start = NaiveDate::from_ymd_opt(2026, 1, 1)
-            .unwrap()
-            .and_time(NaiveTime::MIN)
-            .and_utc()
-            .timestamp_millis();
+        let jan1_start = utc_millis(2026, 1, 1, 0, 0, 0, 0);
         assert!(!selection.matches(&dated_record("m1", jan1_start)));
     }
 

@@ -45,7 +45,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::cli::drive::format::JsonlSerialize;
@@ -62,7 +62,7 @@ pub struct PruneOptions {
     /// cutoff (a row expiring exactly at the cutoff survives) — mirrors
     /// `request_log::keep_by_age`'s inclusive boundary. A live row is never
     /// a candidate regardless of this bound.
-    pub older_than: Option<DateTime<Utc>>,
+    pub older_than: Option<Timestamp>,
     /// After the age filter, additionally drop the oldest-expiring
     /// survivors until the local backup bytes they account for total at
     /// most this many bytes. A `DriveCopy` backup counts as zero bytes here
@@ -241,7 +241,7 @@ fn is_unresolved_supersede_orphan(rec: &LeaseRecord) -> bool {
 /// takes it again once per row when it actually removes one (issue #1687
 /// point 4).
 fn compute_removals(opts: &PruneOptions) -> Result<(usize, Vec<LeaseRecord>)> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let _lock = LedgerLock::acquire(&opts.ledger_path)?;
     let ledger = LeaseLedger::load(&opts.ledger_path)?;
 
@@ -450,7 +450,7 @@ mod tests {
     use crate::drive::auth::{DriveCredentials, DriveGrantedScopes};
     use crate::test_support::AuditLogGuard as AuditGuard;
     use crate::utils::secret::Secret;
-    use chrono::Duration as ChronoDuration;
+    use jiff::SignedDuration;
 
     fn test_credentials() -> DriveCredentials {
         DriveCredentials {
@@ -481,12 +481,7 @@ mod tests {
         client
     }
 
-    fn bytes_record(
-        token: &str,
-        expires_at: DateTime<Utc>,
-        size: u64,
-        path: PathBuf,
-    ) -> LeaseRecord {
+    fn bytes_record(token: &str, expires_at: Timestamp, size: u64, path: PathBuf) -> LeaseRecord {
         LeaseRecord {
             token: token.to_string(),
             file_id: format!("file-{token}"),
@@ -498,7 +493,7 @@ mod tests {
                 size,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: expires_at - ChronoDuration::minutes(30),
+            acquired_at: expires_at - SignedDuration::from_mins(30),
             expires_at,
             released_at: None,
             superseded_by: None,
@@ -508,7 +503,7 @@ mod tests {
         }
     }
 
-    fn drive_copy_record(token: &str, expires_at: DateTime<Utc>, file_id: &str) -> LeaseRecord {
+    fn drive_copy_record(token: &str, expires_at: Timestamp, file_id: &str) -> LeaseRecord {
         LeaseRecord {
             token: token.to_string(),
             file_id: format!("file-{token}"),
@@ -518,7 +513,7 @@ mod tests {
                 file_id: file_id.to_string(),
                 extra: serde_json::Map::new(),
             },
-            acquired_at: expires_at - ChronoDuration::minutes(30),
+            acquired_at: expires_at - SignedDuration::from_mins(30),
             expires_at,
             released_at: None,
             superseded_by: None,
@@ -572,7 +567,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "live",
-            Utc::now() + ChronoDuration::hours(1),
+            Timestamp::now() + SignedDuration::from_hours(1),
             1,
             backup_path.clone(),
         ));
@@ -583,7 +578,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now() + ChronoDuration::days(365)),
+                older_than: Some(Timestamp::now() + SignedDuration::from_hours(365 * 24)),
                 max_size: Some(0),
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -619,15 +614,15 @@ mod tests {
         // Unexpired, but released — so non-live, and a candidate.
         let mut released = bytes_record(
             "released",
-            Utc::now() + ChronoDuration::hours(1),
+            Timestamp::now() + SignedDuration::from_hours(1),
             2,
             released_backup.clone(),
         );
-        released.released_at = Some(Utc::now());
+        released.released_at = Some(Timestamp::now());
         ledger.insert(released);
         ledger.insert(bytes_record(
             "older",
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
             2,
             older_backup.clone(),
         ));
@@ -683,22 +678,22 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         let mut orphan = bytes_record(
             "old-real-backup",
-            Utc::now() - ChronoDuration::hours(3),
+            Timestamp::now() - SignedDuration::from_hours(3),
             2,
             orphan_backup.clone(),
         );
-        orphan.released_at = Some(Utc::now() - ChronoDuration::hours(3));
+        orphan.released_at = Some(Timestamp::now() - SignedDuration::from_hours(3));
         orphan.superseded_by = Some("fresh-token".to_string());
         ledger.insert(orphan);
         ledger.insert(bytes_record(
             "fresh-token",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             2,
             superseder_backup.clone(),
         ));
         ledger.insert(bytes_record(
             "newer-unrelated",
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
             2,
             newer_backup.clone(),
         ));
@@ -754,17 +749,17 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         let mut restored = bytes_record(
             "old-real-backup",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             2,
             restored_backup.clone(),
         );
-        restored.released_at = Some(Utc::now() - ChronoDuration::hours(2));
+        restored.released_at = Some(Timestamp::now() - SignedDuration::from_hours(2));
         restored.superseded_by = Some("fresh-token".to_string());
-        restored.restored_at = Some(Utc::now() - ChronoDuration::hours(2));
+        restored.restored_at = Some(Timestamp::now() - SignedDuration::from_hours(2));
         ledger.insert(restored);
         ledger.insert(bytes_record(
             "fresh-token",
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
             2,
             superseder_backup.clone(),
         ));
@@ -810,11 +805,11 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         let mut orphan = bytes_record(
             "old-real-backup",
-            Utc::now() - ChronoDuration::days(10),
+            Timestamp::now() - SignedDuration::from_hours(10 * 24),
             1,
             orphan_backup.clone(),
         );
-        orphan.released_at = Some(Utc::now() - ChronoDuration::days(10));
+        orphan.released_at = Some(Timestamp::now() - SignedDuration::from_hours(10 * 24));
         orphan.superseded_by = Some("fresh-token".to_string());
         ledger.insert(orphan);
         ledger.save(&ledger_path).unwrap();
@@ -824,7 +819,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now() - ChronoDuration::days(1)),
+                older_than: Some(Timestamp::now() - SignedDuration::from_hours(24)),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -850,13 +845,13 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(10),
+            Timestamp::now() - SignedDuration::from_hours(10 * 24),
             3,
             old_backup.clone(),
         ));
         ledger.insert(bytes_record(
             "recent",
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
             6,
             recent_backup.clone(),
         ));
@@ -867,7 +862,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now() - ChronoDuration::days(1)),
+                older_than: Some(Timestamp::now() - SignedDuration::from_hours(24)),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -894,7 +889,7 @@ mod tests {
         let backup_path = dir.path().join("backup");
         std::fs::write(&backup_path, b"x").unwrap();
 
-        let cutoff = Utc::now() - ChronoDuration::days(1);
+        let cutoff = Timestamp::now() - SignedDuration::from_hours(24);
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "on-the-boundary",
@@ -940,12 +935,12 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "ok",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-ok",
         ));
         ledger.insert(drive_copy_record(
             "bad",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-bad",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -969,7 +964,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1005,19 +1000,19 @@ mod tests {
         // Expired 3h, 2h, 1h ago — "t3" is the most recently expired.
         ledger.insert(bytes_record(
             "t1",
-            Utc::now() - ChronoDuration::hours(3),
+            Timestamp::now() - SignedDuration::from_hours(3),
             10,
             b1.clone(),
         ));
         ledger.insert(bytes_record(
             "t2",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             10,
             b2.clone(),
         ));
         ledger.insert(bytes_record(
             "t3",
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
             10,
             b3.clone(),
         ));
@@ -1058,7 +1053,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1112,13 +1107,13 @@ mod tests {
         // ahead of "copy" in the size filter's newest-first order.
         ledger.insert(bytes_record(
             "big",
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
             1_000_000,
             big_backup.clone(),
         ));
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1161,7 +1156,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1184,7 +1179,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1210,7 +1205,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1225,7 +1220,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1256,7 +1251,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path,
         ));
@@ -1267,7 +1262,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1299,7 +1294,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path,
         ));
@@ -1310,7 +1305,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1337,7 +1332,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1352,7 +1347,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1381,7 +1376,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path.clone(),
         ));
@@ -1393,7 +1388,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: true,
                 ledger_path: ledger_path.clone(),
@@ -1424,14 +1419,14 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path.clone(),
         ));
         ledger.save(&ledger_path).unwrap();
 
         let opts = PruneOptions {
-            older_than: Some(Utc::now()),
+            older_than: Some(Timestamp::now()),
             max_size: None,
             dry_run: true,
             ledger_path,
@@ -1452,7 +1447,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "live",
-            Utc::now() + ChronoDuration::hours(1),
+            Timestamp::now() + SignedDuration::from_hours(1),
             1,
             dir.path().join("backup"),
         ));
@@ -1464,7 +1459,7 @@ mod tests {
         prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now() - ChronoDuration::days(1)),
+                older_than: Some(Timestamp::now() - SignedDuration::from_hours(24)),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1488,7 +1483,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path,
         ));
@@ -1499,7 +1494,7 @@ mod tests {
         prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1525,7 +1520,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1540,7 +1535,7 @@ mod tests {
         prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1574,7 +1569,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path.clone(),
         ));
@@ -1585,7 +1580,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1617,7 +1612,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(drive_copy_record(
             "copy",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             "drive-copy-1",
         ));
         ledger.save(&ledger_path).unwrap();
@@ -1655,7 +1650,7 @@ mod tests {
         let err = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1682,7 +1677,7 @@ mod tests {
         let err = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),
@@ -1717,7 +1712,7 @@ mod tests {
         let mut ledger = LeaseLedger::default();
         ledger.insert(bytes_record(
             "old",
-            Utc::now() - ChronoDuration::days(1),
+            Timestamp::now() - SignedDuration::from_hours(24),
             1,
             backup_path.clone(),
         ));
@@ -1728,7 +1723,7 @@ mod tests {
         let outcome = prune(
             &client,
             &PruneOptions {
-                older_than: Some(Utc::now()),
+                older_than: Some(Timestamp::now()),
                 max_size: None,
                 dry_run: false,
                 ledger_path: ledger_path.clone(),

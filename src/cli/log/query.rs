@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 
 use crate::request_log::{LogRecord, RecordKind, Source};
@@ -45,8 +45,8 @@ pub struct FilterInput<'a> {
 
 /// A compiled predicate over [`LogRecord`] lines.
 pub struct Filter {
-    since: Option<DateTime<Utc>>,
-    until: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
     method: Option<String>,
     status: Option<StatusFilter>,
     service: Option<String>,
@@ -225,24 +225,22 @@ impl Filter {
 /// Relative durations never parse as RFC3339 or a date, so the ordering is
 /// unambiguous. An absolute value is that instant; a relative value is
 /// "now minus the duration".
-pub(crate) fn parse_time_bound(s: &str) -> Result<DateTime<Utc>> {
+pub(crate) fn parse_time_bound(s: &str) -> Result<Timestamp> {
     let s = s.trim();
 
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Ok(dt.with_timezone(&Utc));
+    if let Ok(ts) = crate::utils::timestamp::parse(s) {
+        return Ok(ts);
     }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        return Ok(date.and_time(chrono::NaiveTime::MIN).and_utc());
+    if let Some(date) = crate::utils::timestamp::parse_ymd(s) {
+        return Ok(crate::utils::timestamp::from_utc(date.at(0, 0, 0, 0)));
     }
 
     parse_since(s)
 }
 
 /// Parses an RFC3339 timestamp into UTC, or `None` if absent/unparseable.
-fn parse_timestamp(ts: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|t| t.with_timezone(&Utc))
+fn parse_timestamp(ts: &str) -> Option<Timestamp> {
+    crate::utils::timestamp::parse(ts).ok()
 }
 
 /// A status filter: a set of exact codes and/or `Nxx` classes.
@@ -1489,12 +1487,12 @@ mod tests {
     fn parse_time_bound_accepts_absolute_and_relative() {
         // RFC3339 timestamp.
         let ts = parse_time_bound("2026-07-01T12:00:00Z").unwrap();
-        assert_eq!(ts.to_rfc3339(), "2026-07-01T12:00:00+00:00");
+        assert_eq!(ts.to_string(), "2026-07-01T12:00:00Z");
         // Date-only → midnight UTC.
         let date = parse_time_bound("2026-07-01").unwrap();
-        assert_eq!(date.to_rfc3339(), "2026-07-01T00:00:00+00:00");
+        assert_eq!(date.to_string(), "2026-07-01T00:00:00Z");
         // Relative still works and is in the past.
-        assert!(parse_time_bound("2h").unwrap() < Utc::now());
+        assert!(parse_time_bound("2h").unwrap() < Timestamp::now());
         // Garbage is rejected.
         assert!(parse_time_bound("not-a-time").is_err());
     }

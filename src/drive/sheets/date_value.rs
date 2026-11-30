@@ -197,8 +197,8 @@ pub(crate) fn reject_invalid_date_between(start: &str, end: &str) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn parse_iso_date(s: &str) -> Option<chrono::NaiveDate> {
-    chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()
+pub(crate) fn parse_iso_date(s: &str) -> Option<jiff::civil::Date> {
+    crate::utils::timestamp::parse_ymd(s.trim())
 }
 
 #[cfg(test)]

@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use futures::stream::{self, FuturesUnordered, StreamExt as _};
+use jiff::Timestamp;
 use tokio::sync::{mpsc, Semaphore};
 
 use crate::cli::gmail::helpers::label_ids_contain_any;
@@ -107,12 +107,12 @@ const MANIFEST_CHECKPOINT_INTERVAL: usize = 200;
 /// per known-bad id. `--retry-pending` is the override for both.
 struct RetrySchedule {
     entries: HashMap<String, PendingFetch>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     bypass: bool,
 }
 
 impl RetrySchedule {
-    fn new(pending: &[PendingFetch], now: DateTime<Utc>, bypass: bool) -> Self {
+    fn new(pending: &[PendingFetch], now: Timestamp, bypass: bool) -> Self {
         Self {
             entries: pending
                 .iter()
@@ -150,7 +150,7 @@ impl RetrySchedule {
         &self,
         report: &SyncReport,
         carried: Vec<PendingFetch>,
-        failed_at: DateTime<Utc>,
+        failed_at: Timestamp,
     ) -> Vec<PendingFetch> {
         let failed = report.errors.iter().map(|error| {
             PendingFetch::failed(
@@ -211,7 +211,7 @@ pub(crate) async fn run_sync_with_progress(
         LoadOutcome::Present(state) => &state.pending_fetch,
         LoadOutcome::Absent | LoadOutcome::Corrupt(_) => &[],
     };
-    let schedule = RetrySchedule::new(previous_pending, Utc::now(), opts.retry_pending);
+    let schedule = RetrySchedule::new(previous_pending, Timestamp::now(), opts.retry_pending);
 
     let (history_id, carried) = match loaded {
         LoadOutcome::Present(state) if !opts.full => {
@@ -314,12 +314,12 @@ pub(crate) async fn run_sync_with_progress(
         // No dedup needed: both fetch paths already fetch each id once, an id
         // is never both failed and deferred, and `carried` only holds ids
         // this run's listing never named.
-        let pending_fetch = schedule.next_pending(&report, carried, Utc::now());
+        let pending_fetch = schedule.next_pending(&report, carried, Timestamp::now());
         state::save(
             &ArchiveState {
                 history_id,
                 email_address: profile.email_address,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: opts.query.clone(),
                 pending_fetch,
             },
@@ -441,7 +441,7 @@ async fn run_full_sync(
             // event-driven tracking ever populates that field, which is
             // exactly what keeps the undelete-on-reappearance check above
             // safe.
-            manifest.mark_deleted(&id, Utc::now());
+            manifest.mark_deleted(&id, Timestamp::now());
             report.actions.push(SyncAction::Deleted { id });
         }
     }
@@ -688,7 +688,7 @@ async fn run_incremental(
         }
         for deleted in &record.messages_deleted {
             if manifest.get(&deleted.message.id).is_some() {
-                manifest.mark_deleted(&deleted.message.id, Utc::now());
+                manifest.mark_deleted(&deleted.message.id, Timestamp::now());
                 report.actions.push(SyncAction::Deleted {
                     id: deleted.message.id.clone(),
                 });
@@ -790,7 +790,7 @@ fn reconcile_label_exclusion(
     let currently_deleted = record.deleted_at.is_some();
 
     if !currently_deleted && !now_excluded.is_empty() {
-        manifest.mark_excluded(id, Utc::now(), now_excluded);
+        manifest.mark_excluded(id, Timestamp::now(), now_excluded);
         report
             .actions
             .push(SyncAction::Deleted { id: id.to_string() });
@@ -1301,6 +1301,7 @@ fn canonicalize_best_effort(path: &Path) -> PathBuf {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use jiff::SignedDuration;
 
     // A failure backstop for observing intermediate state under CPU contention,
     // not an assertion about how quickly fetching should run. Keep it below
@@ -1310,7 +1311,7 @@ mod tests {
 
     /// A schedule with no pending ids, so nothing is ever deferred.
     fn no_schedule() -> RetrySchedule {
-        RetrySchedule::new(&[], Utc::now(), false)
+        RetrySchedule::new(&[], Timestamp::now(), false)
     }
 
     /// What a bare id string in a #1788-era `state.json` loads as: due now.
@@ -1328,7 +1329,6 @@ mod tests {
         state.pending_fetch.iter().map(|p| p.id.as_str()).collect()
     }
     use base64::Engine as _;
-    use chrono::DateTime;
     use std::sync::atomic::Ordering;
 
     use crate::gmail::auth::{GmailCredentials, GmailScope};
@@ -1475,8 +1475,8 @@ mod tests {
     /// The date `mount_raw_get`'s `internalDate` ("1700000000000") resolves
     /// to — shared so tests asserting a fetched message's on-disk shard
     /// location don't hardcode a second, independently-computed date.
-    fn mock_internal_date() -> DateTime<Utc> {
-        DateTime::from_timestamp_millis(1_700_000_000_000).unwrap()
+    fn mock_internal_date() -> Timestamp {
+        crate::utils::timestamp::from_millis(1_700_000_000_000).unwrap()
     }
 
     fn opts(output_dir: PathBuf) -> SyncOptions {
@@ -1671,7 +1671,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "1".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -1746,7 +1746,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -1848,7 +1848,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -1912,7 +1912,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -1947,7 +1947,7 @@ not-really-a-pdf\r\n\
             deleted_at: None,
             excluded_labels: Vec::new(),
         });
-        manifest.mark_deleted("m1", Utc::now());
+        manifest.mark_deleted("m1", Timestamp::now());
         manifest.save(&manifest_path(&output_dir)).unwrap();
 
         mount_profile(&server, "user@example.com", "999").await;
@@ -2005,7 +2005,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -2086,7 +2086,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -2140,7 +2140,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -2218,7 +2218,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -2255,7 +2255,7 @@ not-really-a-pdf\r\n\
             // precise tracking makes an automatic undelete safe (#1780).
             manifest.mark_excluded(
                 id,
-                Utc::now(),
+                Timestamp::now(),
                 vec!["SPAM".to_string(), "TRASH".to_string()],
             );
         }
@@ -2619,7 +2619,7 @@ not-really-a-pdf\r\n\
         });
         // Simulate a prior incremental run's tracked exclusion via the
         // custom label.
-        manifest.mark_excluded("m1", Utc::now(), vec!["Label_16".to_string()]);
+        manifest.mark_excluded("m1", Timestamp::now(), vec!["Label_16".to_string()]);
         manifest.save(&manifest_path(&output_dir)).unwrap();
 
         mount_profile(&server, "user@example.com", "100").await;
@@ -2685,7 +2685,7 @@ not-really-a-pdf\r\n\
             deleted_at: None,
             excluded_labels: Vec::new(),
         });
-        manifest.mark_excluded("m1", Utc::now(), vec!["SPAM".to_string()]);
+        manifest.mark_excluded("m1", Timestamp::now(), vec!["SPAM".to_string()]);
         manifest.save(&manifest_path(&output_dir)).unwrap();
 
         mount_profile(&server, "user@example.com", "100").await;
@@ -2730,7 +2730,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -2813,7 +2813,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "1".to_string(),
                 email_address: "wrong@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -3005,7 +3005,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -3060,7 +3060,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -3129,7 +3129,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },
@@ -3191,7 +3191,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: pending.iter().map(|id| legacy_pending(id)).collect(),
             },
@@ -3482,12 +3482,12 @@ not-really-a-pdf\r\n\
 
     /// A pending entry that has failed `failures` times and may next be
     /// retried `retry_in` from now (negative = already due).
-    fn backed_off(id: &str, failures: u32, retry_in: chrono::Duration) -> PendingFetch {
+    fn backed_off(id: &str, failures: u32, retry_in: SignedDuration) -> PendingFetch {
         PendingFetch {
             id: id.to_string(),
             failures,
-            first_failed_at: Some(Utc::now() - chrono::Duration::days(1)),
-            next_retry_at: Some(Utc::now() + retry_in),
+            first_failed_at: Some(Timestamp::now() - SignedDuration::from_hours(24)),
+            next_retry_at: Some(Timestamp::now() + retry_in),
             last_error: Some("rate limited".to_string()),
         }
     }
@@ -3498,7 +3498,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "100".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: entries,
             },
@@ -3523,7 +3523,7 @@ not-really-a-pdf\r\n\
         let client = client_with_bootstrapped_token(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let output_dir = dir.path().join("archive");
-        let entry = backed_off("m1", 3, chrono::Duration::hours(1));
+        let entry = backed_off("m1", 3, SignedDuration::from_hours(1));
         save_state_with_entries(&output_dir, vec![entry.clone()]);
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
@@ -3554,7 +3554,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 3, chrono::Duration::hours(-1))],
+            vec![backed_off("m1", 3, SignedDuration::from_hours(-1))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
@@ -3577,13 +3577,13 @@ not-really-a-pdf\r\n\
         let client = client_with_bootstrapped_token(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let output_dir = dir.path().join("archive");
-        let previous = backed_off("m1", 2, chrono::Duration::hours(-1));
+        let previous = backed_off("m1", 2, SignedDuration::from_hours(-1));
         save_state_with_entries(&output_dir, vec![previous.clone()]);
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
         mount_failing_get(&server, "m1").await;
 
-        let before = Utc::now();
+        let before = Timestamp::now();
         let report = run_sync(&client, &opts(output_dir.clone())).await.unwrap();
 
         assert_eq!(report.errors.len(), 1);
@@ -3605,7 +3605,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 5, chrono::Duration::hours(20))],
+            vec![backed_off("m1", 5, SignedDuration::from_hours(20))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
@@ -3633,13 +3633,13 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 2, chrono::Duration::hours(20))],
+            vec![backed_off("m1", 2, SignedDuration::from_hours(20))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
         mount_failing_get(&server, "m1").await;
 
-        let before = Utc::now();
+        let before = Timestamp::now();
         let opts = SyncOptions {
             retry_pending: true,
             ..opts(output_dir.clone())
@@ -3650,7 +3650,7 @@ not-really-a-pdf\r\n\
         let entry = &load_present(&output_dir).pending_fetch[0];
         assert_eq!(entry.failures, 3);
         // The delay restarts from now, rather than keeping the old 20h.
-        assert!(entry.next_retry_at.unwrap() < before + chrono::Duration::hours(1));
+        assert!(entry.next_retry_at.unwrap() < before + SignedDuration::from_hours(1));
     }
 
     #[tokio::test]
@@ -3659,7 +3659,7 @@ not-really-a-pdf\r\n\
         let client = client_with_bootstrapped_token(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let output_dir = dir.path().join("archive");
-        let entry = backed_off("m1", 4, chrono::Duration::hours(2));
+        let entry = backed_off("m1", 4, SignedDuration::from_hours(2));
         save_state_with_entries(&output_dir, vec![entry.clone()]);
         mount_profile(&server, "user@example.com", "999").await;
         mount_message_list(&server, &["m1", "m2"]).await;
@@ -3689,7 +3689,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 4, chrono::Duration::hours(2))],
+            vec![backed_off("m1", 4, SignedDuration::from_hours(2))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_message_list(&server, &["m1"]).await;
@@ -3712,7 +3712,7 @@ not-really-a-pdf\r\n\
         let client = client_with_bootstrapped_token(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let output_dir = dir.path().join("archive");
-        let entry = backed_off("outside", 6, chrono::Duration::hours(3));
+        let entry = backed_off("outside", 6, SignedDuration::from_hours(3));
         save_state_with_entries(&output_dir, vec![entry.clone()]);
         mount_profile(&server, "user@example.com", "999").await;
         mount_message_list(&server, &[]).await;
@@ -3735,7 +3735,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 3, chrono::Duration::hours(1))],
+            vec![backed_off("m1", 3, SignedDuration::from_hours(1))],
         );
         let mut manifest = Manifest::default();
         let path = shard_path(&output_dir, "m1", None);
@@ -3779,7 +3779,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 3, chrono::Duration::hours(1))],
+            vec![backed_off("m1", 3, SignedDuration::from_hours(1))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
@@ -3805,7 +3805,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 3, chrono::Duration::hours(1))],
+            vec![backed_off("m1", 3, SignedDuration::from_hours(1))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(
@@ -3857,7 +3857,7 @@ not-really-a-pdf\r\n\
         let output_dir = dir.path().join("archive");
         save_state_with_entries(
             &output_dir,
-            vec![backed_off("m1", 1, chrono::Duration::hours(-1))],
+            vec![backed_off("m1", 1, SignedDuration::from_hours(-1))],
         );
         mount_profile(&server, "user@example.com", "999").await;
         mount_history(&server, serde_json::json!({"historyId": "200"})).await;
@@ -3871,23 +3871,23 @@ not-really-a-pdf\r\n\
             .mount(&server)
             .await;
 
-        let started = Utc::now();
+        let started = Timestamp::now();
         run_sync(&client, &opts(output_dir.clone())).await.unwrap();
 
         let entry = &load_present(&output_dir).pending_fetch[0];
         assert!(
             entry.next_retry_at.unwrap()
-                >= started + chrono::Duration::milliseconds(300) + state::backoff_delay(2),
+                >= started + SignedDuration::from_millis(300) + state::backoff_delay(2),
             "next_retry_at must be anchored after the slow fetch, not at run start"
         );
     }
 
     #[test]
     fn retry_schedule_defers_only_not_yet_due_ids_and_honours_bypass() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let pending = vec![
-            backed_off("later", 2, chrono::Duration::hours(1)),
-            backed_off("due", 2, chrono::Duration::hours(-1)),
+            backed_off("later", 2, SignedDuration::from_hours(1)),
+            backed_off("due", 2, SignedDuration::from_hours(-1)),
         ];
         let schedule = RetrySchedule::new(&pending, now, false);
         assert!(schedule.deferral("later").is_some());
@@ -4618,7 +4618,7 @@ not-really-a-pdf\r\n\
             size: 4,
             history_id: Some("1".to_string()),
             // Previously soft-deleted; the server lists it again this run.
-            deleted_at: Some(Utc::now()),
+            deleted_at: Some(Timestamp::now()),
             excluded_labels: Vec::new(),
         });
         manifest.upsert(ManifestRecord {
@@ -4739,7 +4739,7 @@ not-really-a-pdf\r\n\
             &ArchiveState {
                 history_id: "1".to_string(),
                 email_address: "user@example.com".to_string(),
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
                 query: None,
                 pending_fetch: Vec::new(),
             },

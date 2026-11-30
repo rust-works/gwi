@@ -178,7 +178,7 @@ mod tests {
         use crate::cli::gmail::sync::manifest::{Manifest, ManifestRecord};
         use crate::cli::gmail::sync::shard::shard_path;
 
-        let internal_date = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+        let internal_date = crate::utils::timestamp::from_millis(1_700_000_000_000).unwrap();
         let encoded_attachment = base64::engine::general_purpose::STANDARD.encode(b"PDF-CONTENT");
         let raw = format!(
             "Subject: Report\r\n\
@@ -240,7 +240,7 @@ Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
         )
         .unwrap();
 
-        let internal_date = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+        let internal_date = crate::utils::timestamp::from_millis(1_700_000_000_000).unwrap();
         let written = crate::cli::gmail::sync::shard::attachments_dir(
             &archive_dir,
             "m1",
@@ -266,7 +266,7 @@ Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
         )
         .unwrap();
 
-        let internal_date = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+        let internal_date = crate::utils::timestamp::from_millis(1_700_000_000_000).unwrap();
         assert!(!crate::cli::gmail::sync::shard::attachments_dir(
             &archive_dir,
             "m1",

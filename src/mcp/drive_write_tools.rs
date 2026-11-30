@@ -655,6 +655,7 @@ async fn run_lease_acquire(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use jiff::SignedDuration;
 
     fn policy() -> PathPolicy {
         PathPolicy::for_tests()
@@ -1027,7 +1028,7 @@ mod tests {
             file_id: "target".into(),
             backup_dir: dir.path().join("backups"),
             native_backup_folder_id: Some("backup-folder".into()),
-            expiry: chrono::Duration::minutes(30),
+            expiry: SignedDuration::from_mins(30),
             auth_policy: authenticate::AuthPolicy::DeviceOwner,
             ledger_path: dir.path().join("ledger.jsonl"),
             allow_headless: false,
@@ -1076,7 +1077,7 @@ mod tests {
                 file_id: "target".into(),
                 backup_dir: dir.path().join("backups"),
                 native_backup_folder_id: Some("backup-folder".into()),
-                expiry: chrono::Duration::minutes(30),
+                expiry: SignedDuration::from_mins(30),
                 auth_policy: authenticate::AuthPolicy::DeviceOwner,
                 ledger_path: ledger.clone(),
                 allow_headless: waiver,
@@ -1338,7 +1339,7 @@ mod tests {
                 json!({"file_id":"target","expiry_minutes":expiry,"account":"work"}),
             ))
             .unwrap();
-            assert_eq!(opts.expiry, chrono::Duration::minutes(expiry));
+            assert_eq!(opts.expiry, SignedDuration::from_mins(expiry));
             assert_eq!(
                 opts.native_backup_folder_id.as_deref(),
                 Some("backup-folder")
@@ -1439,7 +1440,7 @@ mod tests {
             file_id: "target".into(),
             backup_dir: dir.path().join("backups"),
             native_backup_folder_id: Some("backup-folder".into()),
-            expiry: chrono::Duration::minutes(30),
+            expiry: SignedDuration::from_mins(30),
             auth_policy: authenticate::AuthPolicy::DeviceOwner,
             ledger_path: dir.path().join("ledger.jsonl"),
             allow_headless: false,

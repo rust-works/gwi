@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -93,9 +93,9 @@ pub const SCOPE_FULL: &str = "https://www.googleapis.com/auth/drive";
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much slack to leave before an access token's tracked expiry before
 /// proactively refreshing it.
-const REFRESH_SKEW: TimeDelta = TimeDelta::seconds(60);
+const REFRESH_SKEW: SignedDuration = SignedDuration::from_secs(60);
 /// Upper bound on a trusted `expires_in` from the token endpoint. Comfortably
-/// inside what `TimeDelta::seconds` and `DateTime<Utc>` addition can
+/// inside what `SignedDuration::from_secs` and `Timestamp` addition can
 /// represent without panicking, and far beyond any real OAuth token
 /// lifetime — an out-of-range value is clamped rather than trusted, so a
 /// misbehaving or malicious token endpoint can't crash the process (#1531).
@@ -1003,7 +1003,7 @@ async fn post_token_request(
 /// The mutable access-token state, refreshed by [`DriveSession::refresh_locked`].
 struct TokenState {
     access_token: Secret,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 /// A live Drive OAuth2 session: holds the refresh token and the current
@@ -1048,7 +1048,7 @@ impl DriveSession {
                 // No access token is ever persisted (ADR-0063 Decision 2), so
                 // every fresh session starts expired and refreshes on its
                 // very first call.
-                expires_at: DateTime::<Utc>::MIN_UTC,
+                expires_at: Timestamp::MIN,
             }),
         }
     }
@@ -1057,7 +1057,7 @@ impl DriveSession {
     /// tracked expiry is within [`REFRESH_SKEW`].
     pub(crate) async fn access_token(&self) -> Result<Secret> {
         let mut state = self.state.lock().await;
-        if Utc::now() + REFRESH_SKEW >= state.expires_at {
+        if Timestamp::now() + REFRESH_SKEW >= state.expires_at {
             self.refresh_locked(&mut state).await?;
         }
         Ok(state.access_token.clone())
@@ -1087,7 +1087,7 @@ impl DriveSession {
         .await?;
         state.access_token = response.access_token.into();
         let expires_in = response.expires_in.clamp(0, MAX_EXPIRES_IN_SECONDS);
-        state.expires_at = Utc::now() + TimeDelta::seconds(expires_in);
+        state.expires_at = Timestamp::now() + SignedDuration::from_secs(expires_in);
         Ok(())
     }
 }
@@ -2751,8 +2751,8 @@ mod tests {
             .respond_with(
                 wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "access_token": "at-overflow",
-                    // Unvalidated, this overflows both TimeDelta::seconds and
-                    // the subsequent DateTime<Utc> addition (#1531).
+                    // Unvalidated, this overflows both SignedDuration::from_secs and
+                    // the subsequent Timestamp addition (#1531).
                     "expires_in": i64::MAX,
                 })),
             )

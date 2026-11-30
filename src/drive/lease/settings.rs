@@ -58,8 +58,8 @@ fn default_backup_dir() -> Result<PathBuf> {
 /// [`MIN_EXPIRY_MINUTES`]/[`MAX_EXPIRY_MINUTES`] bounds the CLI's own
 /// `value_parser` enforces on an explicit flag. Checking here too — not just
 /// in `crate::drive::lease::acquire::acquire_inner`'s own defense-in-depth
-/// pass — matters because the caller turns this into a `chrono::Duration`
-/// immediately (`chrono::Duration::minutes` panics on an out-of-range `i64`
+/// pass — matters because the caller turns this into a `SignedDuration`
+/// immediately (`SignedDuration::from_mins` panics on an out-of-range `i64`
 /// long before `acquire_inner` ever runs), so an unchecked env/settings.json
 /// value would crash the process instead of erroring cleanly (issue #1677
 /// review finding). An unparseable env value is treated as unset, the same

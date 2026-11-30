@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -44,7 +44,7 @@ pub struct AcquireOptions {
     /// refused outright; unused for a binary target.
     pub native_backup_folder_id: Option<String>,
     /// How long the lease stays live from the moment it is authorised.
-    pub expiry: ChronoDuration,
+    pub expiry: SignedDuration,
     /// Which authentication policy to present (ADR-0080 §7).
     pub auth_policy: AuthPolicy,
     /// Path to the lease ledger. Production callers pass
@@ -91,7 +91,8 @@ pub enum AcquireResult {
         /// The opaque lease token.
         token: String,
         /// When this lease stops authorising writes.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
         /// Where the backup landed.
         backup: LeaseBackup,
         /// `true` when this acquisition proceeded under the headless
@@ -129,7 +130,8 @@ pub enum AcquireResult {
         /// The existing lease's token — present this to `--lease` instead.
         token: String,
         /// When the existing lease expires.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
     },
     /// The target is a Google-native document and no backup folder is
     /// configured for this account (`lease_backup_folder_id`) — nowhere to
@@ -273,7 +275,7 @@ pub(crate) async fn acquire_with_timings(
 /// which shares these constants) — a non-CLI caller of this engine (a
 /// future MCP tool, a test helper reused outside tests) could otherwise
 /// mint a lease whose expiry silently violates the ADR's intent, or one
-/// that overflows `chrono::Duration` (issue #1664 review finding).
+/// that overflows `SignedDuration` (issue #1664 review finding).
 pub(crate) const MIN_EXPIRY_MINUTES: i64 = 1;
 /// See [`MIN_EXPIRY_MINUTES`].
 pub(crate) const MAX_EXPIRY_MINUTES: i64 = 24 * 60;
@@ -300,7 +302,7 @@ async fn acquire_inner(
     authenticator: &dyn Authenticator,
     timings: AcquireTimings,
 ) -> (AcquireResult, Option<BackupDisposition>) {
-    let expiry_minutes = opts.expiry.num_minutes();
+    let expiry_minutes = opts.expiry.as_mins();
     if !(MIN_EXPIRY_MINUTES..=MAX_EXPIRY_MINUTES).contains(&expiry_minutes) {
         return (
             AcquireResult::Failed {
@@ -359,9 +361,11 @@ async fn acquire_inner(
     let pre_check = tokio::task::block_in_place(|| LeaseLedger::load(&opts.ledger_path));
     match pre_check {
         Ok(ledger) => {
-            if let Some(existing) =
-                ledger.live_lease_for_file(&opts.file_id, Utc::now(), opts.supersedes.as_deref())
-            {
+            if let Some(existing) = ledger.live_lease_for_file(
+                &opts.file_id,
+                Timestamp::now(),
+                opts.supersedes.as_deref(),
+            ) {
                 return (
                     AcquireResult::AlreadyLeased {
                         token: existing.token.clone(),
@@ -713,7 +717,7 @@ fn mint(
         modified_time,
     } = pinned;
     let token = crate::request_log::new_id();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let expires_at = now + opts.expiry;
     let record = LeaseRecord {
         token: token.clone(),
@@ -1032,7 +1036,7 @@ fn backup_file_path(dir: &Path, file_id: &str, name: &str) -> PathBuf {
 /// directory) and the native Drive-copy path (used directly as the copy's
 /// own `name`).
 fn backup_name(file_id: &str, name: &str) -> String {
-    let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let timestamp = Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let safe_name = name.replace('/', "_");
     format!("{timestamp}-{file_id}-{safe_name}")
 }
@@ -1105,7 +1109,7 @@ fn insert_record(
     let lock = LedgerLock::acquire_waiting_blocking_with_timeout(ledger_path, lock_wait)?;
     let new_token = record.token.clone();
     LeaseLedger::mutate(&lock, ledger_path, |ledger| {
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Order is load-bearing: check, then release, then insert.
         // `mutate` saves whatever the closure leaves behind even when
         // it returns a refusal, so releasing before this check would end the
@@ -1361,7 +1365,7 @@ mod tests {
             file_id: "f1".to_string(),
             backup_dir: dir.join("backups"),
             native_backup_folder_id: None,
-            expiry: ChronoDuration::minutes(30),
+            expiry: SignedDuration::from_mins(30),
             auth_policy: AuthPolicy::DeviceOwner,
             ledger_path: dir.join("lease-ledger.jsonl"),
             allow_headless: false,
@@ -1753,7 +1757,7 @@ mod tests {
         let mut buf = Vec::new();
         AcquireResult::Acquired {
             token: "tok-1".to_string(),
-            expires_at: Utc::now(),
+            expires_at: Timestamp::now(),
             backup: LeaseBackup::Bytes {
                 path: PathBuf::from("/tmp/backup"),
                 sha256: "deadbeef".to_string(),
@@ -2869,7 +2873,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let _audit = AuditGuard::redirect(root.path());
         let mut test_opts = opts(root.path());
-        test_opts.expiry = ChronoDuration::minutes(0);
+        test_opts.expiry = SignedDuration::from_mins(0);
 
         let result = acquire(
             &client,
@@ -2890,7 +2894,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let _audit = AuditGuard::redirect(root.path());
         let mut test_opts = opts(root.path());
-        test_opts.expiry = ChronoDuration::minutes(MAX_EXPIRY_MINUTES + 1);
+        test_opts.expiry = SignedDuration::from_mins(MAX_EXPIRY_MINUTES + 1);
 
         let result = acquire(
             &client,
@@ -2978,7 +2982,7 @@ mod tests {
         let ledger = LeaseLedger::load(&test_opts.ledger_path).unwrap();
         assert_eq!(
             ledger
-                .live_lease_for_file("f1", Utc::now(), None)
+                .live_lease_for_file("f1", Timestamp::now(), None)
                 .map(|r| &r.token),
             Some(&first_token)
         );
@@ -3007,8 +3011,8 @@ mod tests {
                         file_id: "racer-backup".to_string(),
                         extra: serde_json::Map::new(),
                     },
-                    acquired_at: Utc::now(),
-                    expires_at: Utc::now() + ChronoDuration::minutes(30),
+                    acquired_at: Timestamp::now(),
+                    expires_at: Timestamp::now() + SignedDuration::from_mins(30),
                     released_at: None,
                     superseded_by: None,
                     restored_at: None,
@@ -3220,7 +3224,7 @@ mod tests {
         // `--expiry-minutes` that a real sleep-then-retry could use instead.
         let mut ledger = LeaseLedger::load(&test_opts.ledger_path).unwrap();
         let mut expired = ledger.get(&first_token).unwrap().clone();
-        expired.expires_at = Utc::now() - ChronoDuration::minutes(1);
+        expired.expires_at = Timestamp::now() - SignedDuration::from_mins(1);
         ledger.insert(expired);
         ledger.save(&test_opts.ledger_path).unwrap();
 
@@ -3288,8 +3292,8 @@ mod tests {
                 file_id: format!("{token}-backup"),
                 extra: serde_json::Map::new(),
             },
-            acquired_at: Utc::now(),
-            expires_at: Utc::now() + ChronoDuration::minutes(30),
+            acquired_at: Timestamp::now(),
+            expires_at: Timestamp::now() + SignedDuration::from_mins(30),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -3338,7 +3342,7 @@ mod tests {
         );
         assert_eq!(
             ledger
-                .live_lease_for_file("f1", Utc::now(), None)
+                .live_lease_for_file("f1", Timestamp::now(), None)
                 .map(|r| r.token.clone()),
             Some("new".to_string()),
             "exactly one live lease must cover the file afterwards"
@@ -3411,7 +3415,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let ledger_path = root.path().join("lease-ledger.jsonl");
         let mut old = live_row("old", "f1");
-        let first_release = Utc::now() - ChronoDuration::hours(1);
+        let first_release = Timestamp::now() - SignedDuration::from_hours(1);
         old.released_at = Some(first_release);
         seed(&ledger_path, vec![old]);
 
@@ -3449,7 +3453,7 @@ mod tests {
             &test_opts,
             &AcquireResult::Acquired {
                 token: "new".to_string(),
-                expires_at: Utc::now(),
+                expires_at: Timestamp::now(),
                 backup: LeaseBackup::DriveCopy {
                     file_id: "new-backup".to_string(),
                     extra: serde_json::Map::new(),
@@ -3492,7 +3496,7 @@ mod tests {
             (
                 AcquireResult::Acquired {
                     token: "tok".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                     backup: LeaseBackup::Bytes {
                         path: PathBuf::from("/tmp/backup"),
                         sha256: "deadbeef".to_string(),
@@ -3507,7 +3511,7 @@ mod tests {
             (
                 AcquireResult::AlreadyLeased {
                     token: "tok".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                 },
                 0,
             ),

@@ -45,7 +45,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -85,7 +85,7 @@ pub struct RestoreOptions {
     /// ever acquired).
     pub native_backup_folder_id: Option<String>,
     /// How long the fresh lease stays live.
-    pub expiry: ChronoDuration,
+    pub expiry: SignedDuration,
     /// Which authentication policy the fresh lease's acquisition presents
     /// (ADR-0080 §7).
     pub auth_policy: AuthPolicy,
@@ -108,7 +108,8 @@ pub enum RestoreResult {
         /// The fresh lease's token.
         new_token: String,
         /// When the fresh lease expires.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
         /// Where the fresh lease's own backup (of the file's state
         /// immediately before this restore) landed.
         backup: LeaseBackup,
@@ -126,7 +127,8 @@ pub enum RestoreResult {
         /// The fresh lease's token.
         new_token: String,
         /// When the fresh lease expires.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
         /// Where the fresh lease's own backup (of the spreadsheet's state
         /// immediately before this restore) landed.
         backup: LeaseBackup,
@@ -162,8 +164,11 @@ pub enum RestoreResult {
         /// When the earlier restore was recorded. Absent only if the row
         /// somehow carries an id but no timestamp — the two are written
         /// together.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        restored_at: Option<DateTime<Utc>>,
+        #[serde(
+            skip_serializing_if = "Option::is_none",
+            with = "crate::utils::timestamp::rfc3339::option"
+        )]
+        restored_at: Option<Timestamp>,
         /// The lease that earlier restore minted, when it is still live —
         /// present it to `--lease` rather than spending a fresh prompt.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,7 +223,8 @@ pub enum RestoreResult {
         /// The existing lease's token.
         token: String,
         /// When it expires.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
     },
     /// The internal [`acquire`] step refused a native-document target. Reachable:
     /// the backup being restored from is a `Bytes` backup (a `DriveCopy`
@@ -288,7 +294,8 @@ pub enum RestoreResult {
         /// attempt did not use it to write anything.
         token: String,
         /// When the fresh lease expires.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
         /// What stopped the write.
         detail: String,
     },
@@ -300,7 +307,8 @@ pub struct LiveLease {
     /// The lease's token.
     pub token: String,
     /// When it expires.
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "crate::utils::timestamp::rfc3339")]
+    pub expires_at: Timestamp,
 }
 
 impl JsonlSerialize for RestoreResult {
@@ -932,7 +940,7 @@ fn live_lease_for(ledger_path: &Path, file_id: &str) -> Option<LiveLease> {
     // No exclusion: this is a report of whatever is live, not an acquire's
     // gate, so the backup token's own row is exactly as worth naming here as
     // any other.
-    let record = ledger.live_lease_for_file(file_id, Utc::now(), None)?;
+    let record = ledger.live_lease_for_file(file_id, Timestamp::now(), None)?;
     Some(LiveLease {
         token: record.token.clone(),
         expires_at: record.expires_at,
@@ -1113,7 +1121,7 @@ fn stamp_backup_restored(
     restored_sheet_id: Option<i64>,
 ) {
     let result = LeaseLedger::mutate(lock, ledger_path, |ledger| {
-        ledger.mark_restored(token, Utc::now(), restored_sheet_id);
+        ledger.mark_restored(token, Timestamp::now(), restored_sheet_id);
     });
     if let Err(err) = result {
         tracing::warn!(
@@ -1376,7 +1384,7 @@ mod tests {
             ledger_path,
             file_id,
             backup,
-            Utc::now() - ChronoDuration::hours(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
         )
     }
 
@@ -1388,14 +1396,14 @@ mod tests {
         ledger_path: &Path,
         file_id: &str,
         backup: LeaseBackup,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     ) -> String {
         crate::drive::test_support::seed_lease_at(
             ledger_path,
             "backup-token",
             file_id,
             "1",
-            Utc::now() - ChronoDuration::hours(2),
+            Timestamp::now() - SignedDuration::from_hours(2),
             expires_at,
             backup,
         )
@@ -1406,7 +1414,7 @@ mod tests {
             token: token.to_string(),
             backup_dir: dir.join("backups"),
             native_backup_folder_id: None,
-            expiry: ChronoDuration::minutes(30),
+            expiry: SignedDuration::from_mins(30),
             auth_policy: AuthPolicy::DeviceOwner,
             ledger_path: dir.join("lease-ledger.jsonl"),
             allow_headless: false,
@@ -1677,7 +1685,7 @@ mod tests {
         let new_record = ledger
             .get(&new_token)
             .expect("fresh lease must be recorded");
-        assert!(new_record.is_live(Utc::now()));
+        assert!(new_record.is_live(Timestamp::now()));
 
         // The mock accepts any body, so assert the actual rename-back
         // request's payload directly against the recorded requests —
@@ -1857,7 +1865,7 @@ mod tests {
             },
         );
         LeaseLedger::mutate_locked(&test_opts.ledger_path, |ledger| {
-            ledger.mark_restored(&old_token, Utc::now(), Some(999));
+            ledger.mark_restored(&old_token, Timestamp::now(), Some(999));
         })
         .unwrap();
 
@@ -1938,7 +1946,7 @@ mod tests {
             },
         );
         LeaseLedger::mutate_locked(&test_opts.ledger_path, |ledger| {
-            ledger.mark_restored(&old_token, Utc::now(), Some(999));
+            ledger.mark_restored(&old_token, Timestamp::now(), Some(999));
         })
         .unwrap();
 
@@ -1998,7 +2006,7 @@ mod tests {
             },
         );
         LeaseLedger::mutate_locked(&test_opts.ledger_path, |ledger| {
-            ledger.mark_restored(&old_token, Utc::now(), Some(999));
+            ledger.mark_restored(&old_token, Timestamp::now(), Some(999));
         })
         .unwrap();
 
@@ -2747,7 +2755,7 @@ mod tests {
         let new_record = ledger
             .get(&new_token)
             .expect("fresh lease must be recorded");
-        assert!(new_record.is_live(Utc::now()));
+        assert!(new_record.is_live(Timestamp::now()));
     }
 
     /// Issue #1685's headline case: the bad write was noticed *immediately*,
@@ -2767,7 +2775,7 @@ mod tests {
             &test_opts.ledger_path,
             "file-1",
             backup,
-            Utc::now() + ChronoDuration::minutes(29),
+            Timestamp::now() + SignedDuration::from_mins(29),
         );
 
         mount_file("file-1", "text/plain", &["parent-1"])
@@ -2808,7 +2816,7 @@ mod tests {
             "the superseded backup lease must be released"
         );
         assert!(
-            !old_record.is_live(Utc::now()),
+            !old_record.is_live(Timestamp::now()),
             "a superseded lease must stop authorising writes even though its expiry is still \
              in the future"
         );
@@ -2820,7 +2828,7 @@ mod tests {
         // (#1664) supersede must preserve, not weaken.
         assert_eq!(
             ledger
-                .live_lease_for_file("file-1", Utc::now(), None)
+                .live_lease_for_file("file-1", Timestamp::now(), None)
                 .map(|r| r.token.clone()),
             Some(new_token),
         );
@@ -2858,7 +2866,7 @@ mod tests {
             &test_opts.ledger_path,
             "file-1",
             backup,
-            Utc::now() + ChronoDuration::minutes(29),
+            Timestamp::now() + SignedDuration::from_mins(29),
         );
         mount_file("file-1", "text/plain", &["parent-1"])
             .mount(&server)
@@ -2881,7 +2889,7 @@ mod tests {
             old_record.released_at.is_none(),
             "nothing replaced it, so the backup lease must still be live"
         );
-        assert!(old_record.is_live(Utc::now()));
+        assert!(old_record.is_live(Timestamp::now()));
     }
 
     /// #1742: every existing `FreshLeaseButWriteFailed` test above seeds the
@@ -2905,7 +2913,7 @@ mod tests {
             &test_opts.ledger_path,
             "file-1",
             backup,
-            Utc::now() + ChronoDuration::minutes(29),
+            Timestamp::now() + SignedDuration::from_mins(29),
         );
         mount_file("file-1", "text/plain", &["parent-1"])
             .mount(&server)
@@ -2944,14 +2952,14 @@ mod tests {
             "T must be released even though the write that superseded it then failed"
         );
         assert!(
-            !old_record.is_live(Utc::now()),
+            !old_record.is_live(Timestamp::now()),
             "a superseded lease must stop authorising writes even though its expiry is still \
              in the future"
         );
         let new_record = ledger
             .get(&new_token)
             .expect("the fresh lease must still be recorded and live");
-        assert!(new_record.is_live(Utc::now()));
+        assert!(new_record.is_live(Timestamp::now()));
     }
 
     /// #1742: the retry `cli/drive/lease.rs` documents for
@@ -2975,7 +2983,7 @@ mod tests {
             &test_opts.ledger_path,
             "file-1",
             backup,
-            Utc::now() + ChronoDuration::minutes(29),
+            Timestamp::now() + SignedDuration::from_mins(29),
         );
         mount_file("file-1", "text/plain", &["parent-1"])
             .mount(&server)
@@ -3170,7 +3178,7 @@ mod tests {
         // The fresh lease must still be live and findable, even though the
         // write it authorised never happened.
         let ledger = LeaseLedger::load(&test_opts.ledger_path).unwrap();
-        assert!(ledger.get(&token).unwrap().is_live(Utc::now()));
+        assert!(ledger.get(&token).unwrap().is_live(Timestamp::now()));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3308,8 +3316,8 @@ mod tests {
                 size: 0,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: Utc::now(),
-            expires_at: Utc::now() + ChronoDuration::minutes(30),
+            acquired_at: Timestamp::now(),
+            expires_at: Timestamp::now() + SignedDuration::from_mins(30),
             released_at: None,
             superseded_by: None,
             restored_at: None,
@@ -3669,7 +3677,7 @@ mod tests {
         mount_folder("parent-1").mount(&server).await;
 
         let mut restore_opts = opts(dir.path(), &token);
-        restore_opts.expiry = ChronoDuration::minutes(0);
+        restore_opts.expiry = SignedDuration::from_mins(0);
 
         let result = restore(
             &client,
@@ -3873,7 +3881,7 @@ mod tests {
         let mut buf = Vec::new();
         RestoreResult::Restored {
             new_token: "tok-2".to_string(),
-            expires_at: Utc::now(),
+            expires_at: Timestamp::now(),
             backup: LeaseBackup::Bytes {
                 path: PathBuf::from("/tmp/backup"),
                 sha256: "deadbeef".to_string(),
@@ -3896,10 +3904,10 @@ mod tests {
             spreadsheet_id: "sheet-1".to_string(),
             sheet_id: 999,
             sheet_title: "Deleted".to_string(),
-            restored_at: Some(Utc::now()),
+            restored_at: Some(Timestamp::now()),
             live_lease: Some(LiveLease {
                 token: "tok-6".to_string(),
-                expires_at: Utc::now(),
+                expires_at: Timestamp::now(),
             }),
         }
         .write_jsonl(&mut buf)
@@ -3931,7 +3939,7 @@ mod tests {
     fn verdict_distinguishes_a_headless_waived_restore() {
         let restored = |headless_waiver| RestoreResult::Restored {
             new_token: "tok".to_string(),
-            expires_at: Utc::now(),
+            expires_at: Timestamp::now(),
             backup: LeaseBackup::Bytes {
                 path: PathBuf::from("/tmp/backup"),
                 sha256: "deadbeef".to_string(),
@@ -3948,7 +3956,7 @@ mod tests {
     fn verdict_distinguishes_a_headless_waived_sheet_restore() {
         let restored_sheet = |headless_waiver| RestoreResult::RestoredSheet {
             new_token: "tok".to_string(),
-            expires_at: Utc::now(),
+            expires_at: Timestamp::now(),
             backup: LeaseBackup::Bytes {
                 path: PathBuf::from("/tmp/backup"),
                 sha256: "deadbeef".to_string(),
@@ -3983,7 +3991,7 @@ mod tests {
             (
                 RestoreResult::Restored {
                     new_token: "tok".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                     backup: backup(),
                     headless_waiver: false,
                 },
@@ -3992,7 +4000,7 @@ mod tests {
             (
                 RestoreResult::RestoredSheet {
                     new_token: "tok".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                     backup: backup(),
                     spreadsheet_id: "sheet-1".to_string(),
                     sheet_id: 1,
@@ -4024,7 +4032,7 @@ mod tests {
             (
                 RestoreResult::AlreadyLeased {
                     token: "other-tok".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                 },
                 1,
             ),
@@ -4056,7 +4064,7 @@ mod tests {
             (
                 RestoreResult::FreshLeaseButWriteFailed {
                     token: "tok".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                     detail: "gate refused".to_string(),
                 },
                 1,

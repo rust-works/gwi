@@ -386,6 +386,7 @@ mod tests {
     use crate::drive::write_gate::DriveOperation;
     use crate::test_support::AuditLogGuard;
     use crate::utils::secret::Secret;
+    use jiff::{SignedDuration, Timestamp};
 
     fn test_credentials() -> DriveCredentials {
         DriveCredentials {
@@ -1044,8 +1045,8 @@ mod tests {
                 size: 0,
                 extra: serde_json::Map::new(),
             },
-            acquired_at: chrono::Utc::now() - chrono::Duration::hours(2),
-            expires_at: chrono::Utc::now() - chrono::Duration::hours(1),
+            acquired_at: Timestamp::now() - SignedDuration::from_hours(2),
+            expires_at: Timestamp::now() - SignedDuration::from_hours(1),
             released_at: None,
             superseded_by: None,
             restored_at: None,

@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use chrono::Utc;
 use futures::stream::{self, StreamExt as _};
+use jiff::Timestamp;
 use tokio::sync::mpsc;
 
 use crate::cli::gmail::helpers::{is_insufficient_scope, with_modify_scope_hint};
@@ -366,7 +366,7 @@ async fn insert_all(
                     source_id: id.clone(),
                     inserted_id: Some(inserted_id.clone()),
                     inserted_thread_id,
-                    inserted_at: Utc::now(),
+                    inserted_at: Timestamp::now(),
                     label_ids: label_ids.clone(),
                     origin: InsertOrigin::Inserted,
                 });
@@ -383,7 +383,7 @@ async fn insert_all(
                     source_id: id.clone(),
                     inserted_id: None,
                     inserted_thread_id: None,
-                    inserted_at: Utc::now(),
+                    inserted_at: Timestamp::now(),
                     label_ids: Vec::new(),
                     origin: InsertOrigin::RemoteProbe,
                 });
@@ -681,7 +681,7 @@ mod tests {
                 source_id: id.to_string(),
                 inserted_id: Some(format!("already-{id}")),
                 inserted_thread_id: None,
-                inserted_at: Utc::now(),
+                inserted_at: Timestamp::now(),
                 label_ids: vec!["INBOX".to_string()],
                 origin: InsertOrigin::Inserted,
             });
@@ -1098,7 +1098,7 @@ mod tests {
             "From: a@example.com\r\n\r\nbody",
         );
         let mut manifest = Manifest::load(&manifest_path(&archive_dir)).unwrap();
-        manifest.mark_deleted("m1", Utc::now());
+        manifest.mark_deleted("m1", Timestamp::now());
         manifest.save(&manifest_path(&archive_dir)).unwrap();
 
         let selection = Selection::from_args(&SelectionArgs {
@@ -1146,7 +1146,7 @@ mod tests {
             source_id: "m1".to_string(),
             inserted_id: Some("elsewhere".to_string()),
             inserted_thread_id: None,
-            inserted_at: Utc::now(),
+            inserted_at: Timestamp::now(),
             label_ids: vec!["INBOX".to_string()],
             origin: InsertOrigin::Inserted,
         });

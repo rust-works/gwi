@@ -25,7 +25,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// `<archive-dir>/insert-ledger.jsonl`, a sibling of `manifest.jsonl`.
@@ -68,7 +68,8 @@ pub(crate) struct InsertLedgerRecord {
     pub(crate) inserted_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) inserted_thread_id: Option<String>,
-    pub(crate) inserted_at: DateTime<Utc>,
+    #[serde(with = "crate::utils::timestamp::rfc3339")]
+    pub(crate) inserted_at: Timestamp,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) label_ids: Vec<String>,
     pub(crate) origin: InsertOrigin,
@@ -254,7 +255,7 @@ mod tests {
             source_id: "src1".to_string(),
             inserted_id: Some("new1".to_string()),
             inserted_thread_id: Some("thread1".to_string()),
-            inserted_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            inserted_at: Timestamp::from_second(1_700_000_000).unwrap(),
             label_ids: vec!["INBOX".to_string()],
             origin: InsertOrigin::Inserted,
         }

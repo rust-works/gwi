@@ -26,7 +26,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::cli::drive::format::JsonlSerialize;
@@ -55,7 +55,8 @@ pub enum ReleaseResult {
         /// The file it covered.
         file_id: String,
         /// When it would otherwise have expired on its own.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
     },
     /// The token names a real row that was already expired or already
     /// released — left exactly as it was, so an earlier release's timestamp
@@ -68,10 +69,14 @@ pub enum ReleaseResult {
         /// The file it covers.
         file_id: String,
         /// Its expiry, whether or not that is what ended it.
-        expires_at: DateTime<Utc>,
+        #[serde(with = "crate::utils::timestamp::rfc3339")]
+        expires_at: Timestamp,
         /// When an earlier release ended it, if that is what did.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        released_at: Option<DateTime<Utc>>,
+        #[serde(
+            skip_serializing_if = "Option::is_none",
+            with = "crate::utils::timestamp::rfc3339::option"
+        )]
+        released_at: Option<Timestamp>,
     },
     /// `<TOKEN>` names no row this ledger has ever recorded.
     NoSuchToken,
@@ -137,7 +142,7 @@ async fn release_inner(opts: &ReleaseOptions) -> ReleaseResult {
     let outcome = async {
         let lock = LedgerLock::acquire_waiting(&opts.ledger_path).await?;
         LeaseLedger::mutate(&lock, &opts.ledger_path, |ledger| {
-            ledger.release(&opts.token, Utc::now(), None)
+            ledger.release(&opts.token, Timestamp::now(), None)
         })
     }
     .await;
@@ -222,7 +227,7 @@ mod tests {
     use super::*;
     use crate::drive::lease::ledger::{LeaseBackup, LeaseRecord};
     use crate::test_support::AuditLogGuard;
-    use chrono::Duration as ChronoDuration;
+    use jiff::SignedDuration;
     use std::path::Path;
 
     fn backup() -> LeaseBackup {
@@ -239,8 +244,8 @@ mod tests {
     fn seed(
         ledger_path: &Path,
         token: &str,
-        expires_at: DateTime<Utc>,
-        released_at: Option<DateTime<Utc>>,
+        expires_at: Timestamp,
+        released_at: Option<Timestamp>,
     ) {
         let mut ledger = LeaseLedger::load(ledger_path).unwrap_or_default();
         ledger.insert(LeaseRecord {
@@ -249,7 +254,7 @@ mod tests {
             version: "1".to_string(),
             modified_time: None,
             backup: backup(),
-            acquired_at: Utc::now() - ChronoDuration::minutes(5),
+            acquired_at: Timestamp::now() - SignedDuration::from_mins(5),
             expires_at,
             released_at,
             superseded_by: None,
@@ -272,7 +277,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _audit = AuditLogGuard::redirect(dir.path());
         let test_opts = opts(dir.path(), "live-token");
-        let expires_at = Utc::now() + ChronoDuration::minutes(30);
+        let expires_at = Timestamp::now() + SignedDuration::from_mins(30);
         seed(&test_opts.ledger_path, "live-token", expires_at, None);
 
         let result = release(&test_opts).await;
@@ -287,7 +292,7 @@ mod tests {
         let ledger = LeaseLedger::load(&test_opts.ledger_path).unwrap();
         let record = ledger.get("live-token").unwrap();
         assert!(record.released_at.is_some());
-        assert!(!record.is_live(Utc::now()));
+        assert!(!record.is_live(Timestamp::now()));
     }
 
     #[tokio::test]
@@ -295,11 +300,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _audit = AuditLogGuard::redirect(dir.path());
         let test_opts = opts(dir.path(), "released-token");
-        let first_release = Utc::now() - ChronoDuration::minutes(1);
+        let first_release = Timestamp::now() - SignedDuration::from_mins(1);
         seed(
             &test_opts.ledger_path,
             "released-token",
-            Utc::now() + ChronoDuration::minutes(30),
+            Timestamp::now() + SignedDuration::from_mins(30),
             Some(first_release),
         );
 
@@ -325,7 +330,7 @@ mod tests {
         seed(
             &test_opts.ledger_path,
             "expired-token",
-            Utc::now() - ChronoDuration::minutes(1),
+            Timestamp::now() - SignedDuration::from_mins(1),
             None,
         );
 
@@ -394,7 +399,7 @@ mod tests {
         seed(
             &test_opts.ledger_path,
             "live-token",
-            Utc::now() + ChronoDuration::minutes(30),
+            Timestamp::now() + SignedDuration::from_mins(30),
             None,
         );
         let held = LedgerLock::acquire(&test_opts.ledger_path).unwrap();
@@ -424,7 +429,7 @@ mod tests {
         seed(
             &test_opts.ledger_path,
             "live-token",
-            Utc::now() + ChronoDuration::minutes(30),
+            Timestamp::now() + SignedDuration::from_mins(30),
             None,
         );
 
@@ -452,7 +457,7 @@ mod tests {
         seed(
             &test_opts.ledger_path,
             "live-token",
-            Utc::now() + ChronoDuration::minutes(30),
+            Timestamp::now() + SignedDuration::from_mins(30),
             None,
         );
 
@@ -492,7 +497,7 @@ mod tests {
                 ReleaseResult::Released {
                     token: "tok".to_string(),
                     file_id: "file-1".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                 },
                 0,
             ),
@@ -500,7 +505,7 @@ mod tests {
                 ReleaseResult::NotLive {
                     token: "tok".to_string(),
                     file_id: "file-1".to_string(),
-                    expires_at: Utc::now(),
+                    expires_at: Timestamp::now(),
                     released_at: None,
                 },
                 0,
