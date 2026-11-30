@@ -155,7 +155,9 @@ mod tests {
     #[test]
     fn the_system_environment_detects_a_value_that_is_not_unicode() {
         use std::os::unix::ffi::OsStrExt;
-        // A unique name no other test touches, so this does not race with them.
+        // A unique name no other test touches, so no other test sees its value. The guard
+        // still serialises the mutation against every other env-mutating test (STYLE-0028).
+        let _guard = crate::gmail::test_support::EnvGuard::take();
         let name = "OMNI_DEV_GWI_TEST_NON_UNICODE_PROBE";
         std::env::set_var(name, std::ffi::OsStr::from_bytes(&[0x66, 0x6f, 0x80]));
         assert!(SystemEnv.var(name).is_none());
